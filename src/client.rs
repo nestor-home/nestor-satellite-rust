@@ -153,8 +153,9 @@ impl Satellite {
     /// Run until a fatal error: pair when needed, hold the link, and reconnect with a growing delay.
     ///
     /// Only a core speaking another protocol, a pairing request it refuses as malformed, a newer link
-    /// of the same device ([`Error::Replaced`]) or an audio device that cannot open stop it; a core
-    /// that is down, a link that drops, a refused token (forgotten, then paired again) do not. With
+    /// of the same device ([`Error::Replaced`]) or a speaker that cannot open stop it; a core that is
+    /// down, a link that drops, a refused token (forgotten, then paired again), a microphone that
+    /// fails (opened again with a growing delay) do not. With
     /// an [`Updater`], it also ends by starting again on another version of its software (by default
     /// replacing the process; with a [`Restart`] that returns, `run` returns `Ok`).
     pub async fn run(self) -> Result<()> {

@@ -81,7 +81,7 @@ impl RecordedVoice {
         match *self {}
     }
 
-    pub(crate) async fn hush(&self) {
+    pub(crate) async fn hush_code(&self) {
         match *self {}
     }
 }

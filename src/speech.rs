@@ -211,13 +211,16 @@ pub(crate) fn resample(pcm: &[i16], from: u32, to: u32) -> Vec<i16> {
 
 /// Says a device code or a sentence through the speaker, in real time, in the background. The next
 /// one replaces the one being said; [`stop`](Self::stop), [`hush`](Self::hush) or dropping it cuts
-/// it. Made on the runtime, it can be asked from any thread.
+/// it, [`hush_code`](Self::hush_code) only while it says a code. Made on the runtime, it can be
+/// asked from any thread.
 pub(crate) struct RecordedVoice {
     sink: Arc<Mutex<Box<dyn AudioSink>>>,
     language: Language,
     runtime: tokio::runtime::Handle,
     /// Bumped by every new code and every stop: a task writes only while it is the current one.
     current: Arc<AtomicU64>,
+    /// The generation of the last code said (0: none).
+    code: AtomicU64,
     task: StdMutex<Option<JoinHandle<()>>>,
 }
 
@@ -225,13 +228,21 @@ impl RecordedVoice {
     /// A voice for `sink`, made on a Tokio runtime (it plays there).
     pub(crate) fn new(sink: Arc<Mutex<Box<dyn AudioSink>>>, language: Language) -> Self {
         let runtime = tokio::runtime::Handle::current();
-        Self { sink, language, runtime, current: Arc::new(AtomicU64::new(0)), task: StdMutex::new(None) }
+        Self {
+            sink,
+            language,
+            runtime,
+            current: Arc::new(AtomicU64::new(0)),
+            code: AtomicU64::new(0),
+            task: StdMutex::new(None),
+        }
     }
 
     /// Start saying `code` (cutting what was being said).
     pub(crate) fn say_code(&self, code: &str) {
         if let Some(index) = index() {
-            self.start(index, index.announcement(self.language, code));
+            let generation = self.start(index, index.announcement(self.language, code));
+            self.code.store(generation, Ordering::SeqCst);
         }
     }
 
@@ -247,7 +258,8 @@ impl RecordedVoice {
         self.task.lock().ok().is_some_and(|task| task.as_ref().is_some_and(|task| !task.is_finished()))
     }
 
-    fn start(&self, index: &'static Index, steps: Vec<Step>) {
+    /// Start saying `steps`: their generation.
+    fn start(&self, index: &'static Index, steps: Vec<Step>) -> u64 {
         let generation = self.stop();
         let task = self.runtime.spawn(play(
             index,
@@ -259,6 +271,7 @@ impl RecordedVoice {
         if let Ok(mut slot) = self.task.lock() {
             *slot = Some(task);
         }
+        generation
     }
 
     /// Cut what is being said: nothing more is written to the sink. The new generation.
@@ -274,6 +287,13 @@ impl RecordedVoice {
     pub(crate) async fn hush(&self) {
         self.stop();
         drop(self.sink.lock().await);
+    }
+
+    /// [`hush`](Self::hush) the code being said; a sentence said since goes on.
+    pub(crate) async fn hush_code(&self) {
+        if self.current.load(Ordering::SeqCst) == self.code.load(Ordering::SeqCst) {
+            self.hush().await;
+        }
     }
 }
 
@@ -464,6 +484,24 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(60)).await;
         let whole = recording.played().len() as f64 / 48_000.0;
         assert!((6.0..20.0).contains(&whole), "{whole} s in all");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_end_of_a_pairing_hushes_its_code_but_not_a_sentence_said_since() {
+        let recording = RecordingSink::new();
+        let sink: Arc<Mutex<Box<dyn AudioSink>>> = Arc::new(Mutex::new(Box::new(recording.clone())));
+        let speech = RecordedVoice::new(sink, Language::En);
+        speech.say_code("111111");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        speech.hush_code().await;
+        let hushed = recording.played().len();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(recording.played().len(), hushed, "the code is no longer said");
+        speech.say(CORE_UNREACHABLE);
+        speech.hush_code().await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let said = (recording.played().len() - hushed) as f64 / 48_000.0;
+        assert!(said > 1.0, "\"I can't reach Nestor right now\" said whole: {said} s");
     }
 
     #[tokio::test(start_paused = true)]

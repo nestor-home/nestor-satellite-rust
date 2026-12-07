@@ -323,7 +323,7 @@ impl Presenter {
     /// Pairing is over: stop saying the code.
     async fn hush(&self) {
         if let Some(speech) = &self.speech {
-            speech.hush().await;
+            speech.hush_code().await;
         }
     }
 }
