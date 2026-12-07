@@ -34,12 +34,14 @@ use async_trait::async_trait;
 use fluent_bundle::FluentValue;
 use serde_json::Value;
 use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::{info, warn};
 
-use crate::audio::{AudioError, AudioSource, FRAME, frame_samples};
+use crate::audio::{AudioError, AudioSource, FRAME, Frames, bounded_push, frame_samples};
+use crate::client::{Backoff, Outlet};
 use crate::i18n::Language;
-use crate::protocol::{AUDIO_CAPTURE, SPEECH_ACTIVITY, WakeBy, Waking};
+use crate::protocol::{AUDIO_CAPTURE, SPEECH_ACTIVITY, Waking};
 use crate::speech::{CORE_UNREACHABLE, RecordedVoice};
 use crate::wire::{self, WakeIntent};
 
@@ -89,17 +91,7 @@ pub trait VoiceActivity: Send + 'static {
     fn reset(&mut self) {}
 }
 
-/// What the gate needs of the link.
-pub(crate) trait Outlet: Send + Sync + 'static {
-    /// Queue a message the SDK sends of itself: `false` when not linked or not allowed.
-    fn offer(&self, capability: &'static str, message: Value) -> bool;
-    /// Linked to a core that does not take this microphone (not allowed, or no voice).
-    fn refuses_microphone(&self) -> bool;
-    /// The microphone fell asleep or woke: returns at once.
-    fn changed(&self, state: Waking);
-}
-
-/// What the microphone is heard with, moved into [`Gate::run`].
+/// What the microphone is heard with, moved into the gate's task.
 pub(crate) struct Hearing {
     pub(crate) source: Box<dyn AudioSource>,
     pub(crate) word: Option<Box<dyn WakeWord>>,
@@ -120,10 +112,7 @@ fn keep(heard: &mut VecDeque<Heard>, frame: Heard, capacity: usize) {
             earlier.speech = Some(true);
         }
     }
-    heard.push_back(frame);
-    while heard.len() > capacity {
-        heard.pop_front();
-    }
+    bounded_push(heard, frame, capacity);
 }
 
 #[derive(Default)]
@@ -188,6 +177,8 @@ pub(crate) struct Gate {
     /// A frame arrived awake, or the state changed.
     arrived: Notify,
     stop: Notify,
+    /// The task that hears the microphone.
+    task: StdMutex<Option<JoinHandle<()>>>,
     outlet: Arc<dyn Outlet>,
     language: Language,
     /// The bundled voice, to say when Nestor cannot be reached.
@@ -195,22 +186,39 @@ pub(crate) struct Gate {
 }
 
 impl Gate {
-    pub(crate) fn new(
-        hearing: &Hearing,
+    /// The gate of `hearing`'s microphone, heard from now until [`close`](Self::close), opened again
+    /// `backoff` apart when it fails.
+    pub(crate) fn start(
+        hearing: Hearing,
         outlet: Arc<dyn Outlet>,
         language: Language,
         voice: Option<Arc<RecordedVoice>>,
-    ) -> Self {
+        backoff: (Duration, Duration),
+    ) -> Arc<Self> {
         let lookback = hearing.word.as_ref().map_or(0, |word| word.delay().div_duration_f64(FRAME).ceil() as usize);
-        Self {
+        let gate = Arc::new(Self {
             sample_rate: hearing.source.sample_rate(),
             lookback,
             state: StdMutex::new(State::default()),
             arrived: Notify::new(),
             stop: Notify::new(),
+            task: StdMutex::new(None),
             outlet,
             language,
             voice,
+        });
+        let running = gate.clone();
+        let task = tokio::spawn(async move { running.run(hearing, Backoff::new(backoff.0, backoff.1)).await });
+        *gate.task.lock().unwrap_or_else(PoisonError::into_inner) = Some(task);
+        gate
+    }
+
+    /// Stop hearing: the microphone closes, and this waits until it did.
+    pub(crate) async fn close(&self) {
+        self.stop.notify_one();
+        let task = self.task.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(task) = task {
+            let _ = task.await;
         }
     }
 
@@ -224,12 +232,12 @@ impl Gate {
     }
 
     /// For the satellite's life: the microphone open and listened to, opened again with a growing
-    /// delay when it fails (asleep meanwhile), until [`stop`](Self::stop).
-    pub(crate) async fn run(&self, mut hearing: Hearing, backoff: (Duration, Duration)) {
+    /// delay when it fails (asleep meanwhile), until [`close`](Self::close).
+    async fn run(&self, mut hearing: Hearing, mut backoff: Backoff) {
         let frame = frame_samples(self.sample_rate);
-        let mut delay = backoff.0;
         let mut buffer = Vec::new();
         loop {
+            let mut heard = false;
             let failure = match hearing.source.start().await {
                 Err(error) => error,
                 Ok(()) => {
@@ -245,10 +253,9 @@ impl Gate {
                                 Ok(pcm) => {
                                     buffer.extend_from_slice(&pcm);
                                     while buffer.len() >= frame {
-                                        let rest = buffer.split_off(frame);
-                                        self.hear(std::mem::replace(&mut buffer, rest), &mut hearing);
+                                        self.hear(buffer.drain(..frame).collect(), &mut hearing);
                                     }
-                                    delay = backoff.0; // it hears: a later failure starts over from the shortest delay
+                                    heard = true; // a later failure starts over from the shortest delay
                                 }
                                 Err(error) => break Some(error),
                             },
@@ -263,19 +270,14 @@ impl Gate {
                     }
                 }
             };
+            let delay = backoff.next(heard);
             let args = [("error", FluentValue::from(failure.0)), ("seconds", delay.as_secs_f64().into())];
             warn!("{}", self.language.say("microphone-failed", &args));
             tokio::select! {
                 () = tokio::time::sleep(delay) => {}
                 () = self.stop.notified() => return,
             }
-            delay = (delay * 2).min(backoff.1);
         }
-    }
-
-    /// End [`run`](Self::run): the microphone closes.
-    pub(crate) fn stop(&self) {
-        self.stop.notify_one();
     }
 
     /// The microphone as the voice's audio connection reads it, while it lives (W1, W4).
@@ -287,7 +289,7 @@ impl Gate {
     /// The microphone whole, for a call a person opened: the voice stepped aside, nothing is listened
     /// to for waking meanwhile.
     pub(crate) fn tap(self: &Arc<Self>) -> Tap {
-        let frames = Arc::new(Frames::default());
+        let frames = Arc::new(Frames::new(BACKLOG));
         let slept = {
             let mut state = self.state();
             state.tap = Some(frames.clone());
@@ -306,10 +308,7 @@ impl Gate {
             if state.waking == Waking::Awake {
                 return true;
             }
-            match wire::wake(WakeBy::Manual, None) {
-                Ok(message) => self.trigger(&mut state, message, Vec::new()),
-                Err(_) => return false, // a manual wake is always well formed
-            }
+            self.trigger(&mut state, wire::wake_manual(), Vec::new())
         };
         self.settle(trigger)
     }
@@ -351,8 +350,7 @@ impl Gate {
                         && state.connected
                         && state.tap.is_none()
                         && just_played
-                        && wire::wake(WakeBy::Listen, None)
-                            .is_ok_and(|message| self.outlet.offer(AUDIO_CAPTURE, message));
+                        && self.outlet.offer(AUDIO_CAPTURE, wire::wake_listen());
                     woke && state.set(Waking::Awake)
                 };
                 if woke {
@@ -375,7 +373,7 @@ impl Gate {
         let (fresh, asleep) = {
             let mut state = self.state();
             if let Some(tap) = &state.tap {
-                tap.offer(pcm);
+                tap.push(pcm);
                 return; // in a call, the call has the microphone: nothing is listened to for waking
             }
             (std::mem::take(&mut state.fresh), state.waking == Waking::Asleep)
@@ -406,7 +404,7 @@ impl Gate {
                 self.activity(&mut state, speech);
             }
             let Some(found) = found else { return };
-            match wire::wake(WakeBy::Word, Some((&found.word, found.score))) {
+            match wire::wake_word(&found.word, found.score) {
                 Ok(message) => {
                     let backlog = state.ring.drain(..).collect();
                     self.trigger(&mut state, message, backlog)
@@ -541,25 +539,6 @@ impl AudioSource for Reader {
     }
 }
 
-/// Frames for a call, the freshest kept when nobody reads.
-#[derive(Default)]
-struct Frames {
-    queue: StdMutex<VecDeque<Vec<i16>>>,
-    arrived: Notify,
-}
-
-impl Frames {
-    fn offer(&self, pcm: Vec<i16>) {
-        if let Ok(mut queue) = self.queue.lock() {
-            queue.push_back(pcm);
-            while queue.len() > BACKLOG {
-                queue.pop_front();
-            }
-        }
-        self.arrived.notify_one();
-    }
-}
-
 /// The microphone as a call hears it: every frame, while it lives.
 pub(crate) struct Tap {
     gate: Arc<Gate>,
@@ -581,12 +560,7 @@ impl AudioSource for Tap {
     }
 
     async fn read(&mut self) -> Result<Vec<i16>, AudioError> {
-        loop {
-            if let Some(pcm) = self.frames.queue.lock().ok().and_then(|mut queue| queue.pop_front()) {
-                return Ok(pcm);
-            }
-            self.frames.arrived.notified().await;
-        }
+        Ok(self.frames.next().await)
     }
 }
 
@@ -684,9 +658,8 @@ mod tests {
             vad: vad.then(|| Box::new(Loud) as Box<dyn VoiceActivity>),
         };
         let link = Arc::new(Link { linked: AtomicBool::new(true), ..Link::default() });
-        let gate = Arc::new(Gate::new(&hearing, link.clone(), Language::En, voice));
-        let running = gate.clone();
-        tokio::spawn(async move { running.run(hearing, (Duration::from_millis(10), Duration::from_millis(10))).await });
+        let backoff = (Duration::from_millis(10), Duration::from_millis(10));
+        let gate = Gate::start(hearing, link.clone(), Language::En, voice, backoff);
         Setup { gate, link, room }
     }
 

@@ -5,6 +5,7 @@
 //! 16, 24 or 48 kHz), so the link never resamples. `nestor_satellite::devices` (feature `audio`)
 //! implements both with cpal; the doubles here serve tests and devices without one or the other.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -139,6 +140,49 @@ impl AudioSource for ToneSource {
     }
 }
 
+/// Frames handed from where they are heard to where they are read, the freshest `capacity` kept
+/// when nobody reads.
+pub(crate) struct Frames {
+    queue: Mutex<VecDeque<Vec<i16>>>,
+    ready: tokio::sync::Notify,
+    capacity: usize,
+}
+
+impl Frames {
+    pub(crate) fn new(capacity: usize) -> Self {
+        Self { queue: Mutex::new(VecDeque::new()), ready: tokio::sync::Notify::new(), capacity }
+    }
+
+    pub(crate) fn push(&self, frame: Vec<i16>) {
+        if let Ok(mut queue) = self.queue.lock() {
+            bounded_push(&mut queue, frame, self.capacity);
+        }
+        self.ready.notify_one();
+    }
+
+    pub(crate) fn pop(&self) -> Option<Vec<i16>> {
+        self.queue.lock().ok()?.pop_front()
+    }
+
+    /// The next frame, once there is one.
+    pub(crate) async fn next(&self) -> Vec<i16> {
+        loop {
+            if let Some(frame) = self.pop() {
+                return frame;
+            }
+            self.ready.notified().await;
+        }
+    }
+}
+
+/// Add `item` to `queue`, dropping the oldest beyond `capacity`.
+pub(crate) fn bounded_push<T>(queue: &mut VecDeque<T>, item: T, capacity: usize) {
+    queue.push_back(item);
+    while queue.len() > capacity {
+        queue.pop_front();
+    }
+}
+
 /// Paces a source that has nothing to wait for: one 20 ms frame every 20 ms, and no burst after a
 /// pause (a late reader is not owed the frames it missed).
 #[derive(Debug, Clone, Default)]
@@ -222,6 +266,15 @@ mod tests {
         writer.write(&[1, 2]).await.unwrap();
         writer.write(&[3]).await.unwrap();
         assert_eq!(sink.played(), [1, 2, 3]);
+    }
+
+    #[test]
+    fn frames_nobody_reads_keep_the_freshest() {
+        let frames = Frames::new(50);
+        for i in 0..60 {
+            frames.push(vec![i]);
+        }
+        assert_eq!(frames.pop(), Some(vec![10]));
     }
 
     #[test]

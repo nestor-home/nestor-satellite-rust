@@ -129,22 +129,24 @@ pub fn speech_activity(active: bool) -> Value {
     envelope(SPEECH_ACTIVITY, json!({ "active": active }))
 }
 
-/// `observation.wake {by}`: the device woke (W2, W3, W5). `word` (1 to 64 characters) and its
-/// `score` (0 to 1) go with [`WakeBy::Word`], and only with it.
-pub fn wake(by: WakeBy, word: Option<(&str, f64)>) -> Result<Value, ProtocolError> {
-    match (by, word) {
-        (WakeBy::Word, Some((word, score))) => {
-            let length = word.chars().count();
-            if !(1..=MAX_WAKE_WORD).contains(&length) {
-                return Err(ProtocolError::new(format!(
-                    "a wake word has 1 to {MAX_WAKE_WORD} characters, not {length}"
-                )));
-            }
-            Ok(envelope(WAKE, json!({ "by": by.as_str(), "word": word, "score": unit(score)? })))
-        }
-        (WakeBy::Manual | WakeBy::Listen, None) => Ok(envelope(WAKE, json!({ "by": by.as_str() }))),
-        _ => Err(ProtocolError::new("observation.wake: a word and its score go with a wake by word, and only with it")),
+/// `observation.wake {by: word, word, score}`: the device heard its `word` (1 to 64 characters), as
+/// sure as `score` (0 to 1), and woke (W2, W3).
+pub fn wake_word(word: &str, score: f64) -> Result<Value, ProtocolError> {
+    let length = word.chars().count();
+    if !(1..=MAX_WAKE_WORD).contains(&length) {
+        return Err(ProtocolError::new(format!("a wake word has 1 to {MAX_WAKE_WORD} characters, not {length}")));
     }
+    Ok(envelope(WAKE, json!({ "by": WakeBy::Word.as_str(), "word": word, "score": unit(score)? })))
+}
+
+/// `observation.wake {by: manual}`: a person woke the device (W2, W3).
+pub fn wake_manual() -> Value {
+    envelope(WAKE, json!({ "by": WakeBy::Manual.as_str() }))
+}
+
+/// `observation.wake {by: listen}`: the device took the core's `intent.listen` (W5).
+pub fn wake_listen() -> Value {
+    envelope(WAKE, json!({ "by": WakeBy::Listen.as_str() }))
 }
 
 /// `observation.wake.cancelled {}`: a person cut the device off while it was awake (W4).
@@ -647,16 +649,11 @@ mod tests {
         assert!(person_detected(1, f64::NAN).is_err());
         assert_eq!(person_detected(2, 0.5).unwrap()["payload"], json!({"count": 2, "confidence": 0.5}));
         assert_eq!(speech_activity(true)["payload"], json!({"active": true}));
-        assert_eq!(
-            wake(WakeBy::Word, Some(("hey jarvis", 0.9)))?["payload"],
-            json!({"by": "word", "word": "hey jarvis", "score": 0.9})
-        );
-        assert_eq!(wake(WakeBy::Listen, None)?["payload"], json!({"by": "listen"}));
-        assert!(wake(WakeBy::Word, None).is_err(), "a word wake says its word");
-        assert!(wake(WakeBy::Manual, Some(("hey jarvis", 0.9))).is_err(), "and only it");
-        assert!(wake(WakeBy::Word, Some(("", 0.9))).is_err());
-        assert!(wake(WakeBy::Word, Some((&"é".repeat(65), 0.9))).is_err());
-        assert!(wake(WakeBy::Word, Some(("hey jarvis", 1.2))).is_err());
+        assert_eq!(wake_word("hey jarvis", 0.9)?["payload"], json!({"by": "word", "word": "hey jarvis", "score": 0.9}));
+        assert_eq!(wake_listen()["payload"], json!({"by": "listen"}));
+        assert!(wake_word("", 0.9).is_err());
+        assert!(wake_word(&"é".repeat(65), 0.9).is_err());
+        assert!(wake_word("hey jarvis", 1.2).is_err());
         assert_eq!(wake_cancelled()["payload"], json!({}));
         assert_eq!(input_text("Allume le salon")?["payload"], json!({"text": "Allume le salon"}));
         assert!(input_text("").is_err());

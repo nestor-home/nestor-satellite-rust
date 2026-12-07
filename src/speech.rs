@@ -26,9 +26,6 @@ use crate::i18n::{Language, SPOKEN_CODE};
 
 /// Said aloud by a device woken while Nestor cannot be reached.
 pub(crate) const CORE_UNREACHABLE: &str = "core-unreachable-spoken";
-/// The sentences said whole, each from one clip.
-#[cfg(test)]
-const SENTENCES: [&str; 1] = [CORE_UNREACHABLE];
 
 /// Where the digits go, when the sentence is cut into clips.
 const SLOT: &str = "\u{0}";
@@ -404,7 +401,7 @@ mod tests {
         let index = index().unwrap();
         for language in Language::ALL {
             assert_eq!(index.voiced(language), language, "{language:?} has clips");
-            let sentences = SENTENCES.iter().flat_map(|sentence| index.sentence(language, sentence));
+            let sentences = index.sentence(language, CORE_UNREACHABLE);
             for step in index.announcement(language, "0123456789").into_iter().chain(sentences) {
                 if let Step::Clip(text) = step {
                     let clip = index.clip(language, &text).unwrap_or_else(|| panic!("{language:?}: {text}"));

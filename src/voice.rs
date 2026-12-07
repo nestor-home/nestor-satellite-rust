@@ -6,7 +6,7 @@
 //! Offers are sent once ICE gathering is complete (no trickle ICE), so no candidate follows.
 
 use std::future::Future;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -15,7 +15,7 @@ use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodingParameters, RTCR
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{Mutex, Notify, mpsc, watch};
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinSet;
 use tracing::{debug, info, trace, warn};
 use webrtc::media_stream::MediaStreamTrack;
 use webrtc::media_stream::track_local::TrackLocal;
@@ -29,14 +29,14 @@ use webrtc::peer_connection::{
 
 use crate::audio::{AudioSink, AudioSource, Drain, SilenceSource};
 use crate::body::Body;
-use crate::client::Backoff;
+use crate::client::{Backoff, Given, Outlet};
 use crate::error::{Error, Result};
 use crate::i18n::Language;
 use crate::media::{self, Played};
 use crate::pairing::success;
 use crate::sessions::{Hear, Means, MediaLink};
 pub(crate) use crate::speech::RecordedVoice;
-pub(crate) use crate::wake::{Gate, Outlet};
+pub(crate) use crate::wake::Gate;
 use crate::wake::{Hearing, VoiceActivity, WakeWord};
 
 /// What the driver gave to talk aloud and film with, before the satellite runs.
@@ -108,19 +108,12 @@ impl VoiceSetup {
         sink.start().await?;
         let sink = Arc::new(Mutex::new(sink));
         let voice = self.audible.then(|| Arc::new(RecordedVoice::new(sink.clone(), language)));
-        let (gate, hearing) = match self.source.take() {
-            Some(source) => {
-                let hearing = Hearing { source, word: self.word.take(), vad: self.vad.take() };
-                let gate = Arc::new(Gate::new(&hearing, outlet, language, voice.clone()));
-                let running = gate.clone();
-                let task = tokio::spawn(async move { running.run(hearing, backoff).await });
-                (Some(gate), Some(task))
-            }
-            None => (None, None),
-        };
+        let gate = self.source.take().map(|source| {
+            let hearing = Hearing { source, word: self.word.take(), vad: self.vad.take() };
+            Gate::start(hearing, outlet, language, voice.clone(), backoff)
+        });
         Ok(Audio {
             gate,
-            hearing: Arc::new(StdMutex::new(hearing)),
             voice,
             sink,
             #[cfg(feature = "video")]
@@ -131,23 +124,11 @@ impl VoiceSetup {
     }
 }
 
-/// What [`VoiceSetup`] was given.
-pub(crate) struct Given {
-    pub(crate) microphone: bool,
-    pub(crate) speaker: bool,
-    pub(crate) camera: bool,
-    /// A wake word or a voice activity detector, which listen to the microphone.
-    pub(crate) detectors: bool,
-    pub(crate) speech_activity: bool,
-}
-
 /// The audio devices, open while the satellite runs, and the camera.
 #[derive(Clone)]
 pub(crate) struct Audio {
     /// The microphone, between the device and the core.
     pub(crate) gate: Option<Arc<Gate>>,
-    /// The task that hears the microphone.
-    hearing: Arc<StdMutex<Option<JoinHandle<()>>>>,
     /// The bundled voice, through a real speaker.
     voice: Option<Arc<RecordedVoice>>,
     pub(crate) sink: Arc<Mutex<Box<dyn AudioSink>>>,
@@ -197,11 +178,7 @@ impl Audio {
     /// Release the devices.
     pub(crate) async fn close(&self) {
         if let Some(gate) = &self.gate {
-            gate.stop();
-        }
-        let hearing = self.hearing.lock().ok().and_then(|mut hearing| hearing.take());
-        if let Some(task) = hearing {
-            let _ = task.await; // the microphone closed
+            gate.close().await;
         }
         if let Some(voice) = &self.voice {
             voice.hush().await;

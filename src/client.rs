@@ -36,7 +36,7 @@ use crate::protocol::{self, EnrollmentMethod, Manifest, PairingMethod, Waking};
 use crate::sessions::{MediaIndicator, MediaLink, MediaSessions, VoiceHold};
 use crate::text::TextDisplay;
 use crate::update::{GRACE, Restart, Updater, Updates};
-use crate::voice::{Audio, Gate, Outlet, VoiceSetup};
+use crate::voice::{Audio, Gate, VoiceSetup};
 #[cfg(feature = "voice")]
 use crate::wake::{VoiceActivity, WakeWord};
 use crate::wire::{self, Welcome};
@@ -805,6 +805,28 @@ impl Body for Announced {
     }
 }
 
+/// What a satellite was given to talk aloud and film with, which declares its capabilities.
+#[derive(Default)]
+pub(crate) struct Given {
+    pub(crate) microphone: bool,
+    pub(crate) speaker: bool,
+    pub(crate) camera: bool,
+    /// A wake word or a voice activity detector, which listen to the microphone.
+    pub(crate) detectors: bool,
+    pub(crate) speech_activity: bool,
+}
+
+/// What the microphone's waking needs of the link and the body.
+#[cfg_attr(not(feature = "voice"), allow(dead_code))] // without a microphone, nothing wakes
+pub(crate) trait Outlet: Send + Sync + 'static {
+    /// Queue a message the SDK sends of itself: `false` when not linked or not allowed.
+    fn offer(&self, capability: &'static str, message: Value) -> bool;
+    /// Linked to a core that does not take this microphone (not allowed, or no voice).
+    fn refuses_microphone(&self) -> bool;
+    /// The microphone fell asleep or woke: returns at once.
+    fn changed(&self, state: Waking);
+}
+
 /// What the microphone's waking tells the link and the body.
 struct Wiring {
     shared: Arc<Shared>,
@@ -813,13 +835,7 @@ struct Wiring {
 
 impl Outlet for Wiring {
     fn offer(&self, capability: &'static str, message: Value) -> bool {
-        let allowed = self.shared.welcome().is_some_and(|welcome| welcome.capabilities.contains(capability));
-        match self.shared.link() {
-            Some(link) if allowed && self.shared.declared.contains(capability) => {
-                link.send(message.to_string()).is_ok()
-            }
-            _ => false,
-        }
+        self.shared.allows(capability) && self.shared.post(message)
     }
 
     fn refuses_microphone(&self) -> bool {
@@ -895,19 +911,10 @@ impl Observer {
     }
 
     fn send(&self, capability: &'static str, message_type: &'static str, message: Value) -> Result<bool> {
-        let allowed = self
-            .shared
-            .welcome
-            .lock()
-            .ok()
-            .is_none_or(|welcome| welcome.as_ref().is_none_or(|welcome| welcome.capabilities.contains(capability)));
-        if !self.shared.declared.contains(capability) || !allowed {
+        if !self.shared.allows(capability) {
             return Err(Error::CapabilityNotAllowed { message_type, capability });
         }
-        let Some(link) = self.shared.link() else {
-            return Ok(false);
-        };
-        Ok(link.send(message.to_string()).is_ok())
+        Ok(self.shared.post(message))
     }
 }
 
@@ -956,6 +963,17 @@ impl Shared {
 
     fn welcome(&self) -> Option<Welcome> {
         self.welcome.lock().ok().and_then(|w| w.clone())
+    }
+
+    /// Whether a message needing `capability` may go: declared, and allowed by the last welcome.
+    fn allows(&self, capability: &str) -> bool {
+        self.declared.contains(capability)
+            && self.welcome().is_none_or(|welcome| welcome.capabilities.contains(capability))
+    }
+
+    /// Queue `message` on the welcomed link; `false` when none is up (nothing is queued).
+    fn post(&self, message: Value) -> bool {
+        self.link().is_some_and(|link| link.send(message.to_string()).is_ok())
     }
 
     fn gate(&self) -> Option<Arc<Gate>> {

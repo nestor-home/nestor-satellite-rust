@@ -26,6 +26,8 @@ use crate::wake::{Detection, VoiceActivity, WakeWord};
 
 /// The rate both detectors read.
 const RATE: u32 = 16_000;
+/// What Earshot reads at a time: 16 ms at 16 kHz.
+const EARSHOT_CHUNK: usize = 256;
 /// How the model marks the start of a word.
 const WORD_START: char = '▁';
 
@@ -52,13 +54,9 @@ impl KeywordWakeWord {
     pub fn new(folder: impl AsRef<Path>, word: &str, threshold: Option<f32>) -> Result<Self, WakeWordError> {
         let folder = folder.as_ref();
         let word = word.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
-        if !(1..=crate::wire::MAX_WAKE_WORD).contains(&word.chars().count()) {
-            return Err(WakeWordError(format!("a wake word has 1 to {} characters", crate::wire::MAX_WAKE_WORD)));
-        }
         let threshold = threshold.unwrap_or(0.25);
-        if !(threshold > 0.0 && threshold < 1.0) {
-            return Err(WakeWordError("a wake word threshold is between 0 and 1".into()));
-        }
+        // What it will send when it hears the word: refused now rather than at each wake.
+        crate::wire::wake_word(&word, f64::from(threshold)).map_err(|error| WakeWordError(error.to_string()))?;
         let tokens = folder.join("tokens.txt");
         let vocabulary = std::fs::read_to_string(&tokens)
             .map_err(|error| WakeWordError(format!("{}: {error}", tokens.display())))?;
@@ -171,12 +169,12 @@ impl Default for EarshotVad {
 impl VoiceActivity for EarshotVad {
     fn speech(&mut self, pcm: &[i16], sample_rate: u32) -> bool {
         self.waiting.extend(down(pcm, sample_rate));
-        let chunks = self.waiting.len() / 256;
-        for chunk in 0..chunks {
-            let frame = &self.waiting[chunk * 256..(chunk + 1) * 256];
-            self.speech = self.detector.predict_i16(frame) >= self.threshold;
+        let (chunks, _) = self.waiting.as_chunks::<EARSHOT_CHUNK>();
+        for chunk in chunks {
+            self.speech = self.detector.predict_i16(chunk) >= self.threshold;
         }
-        self.waiting.drain(..chunks * 256);
+        let read = chunks.len() * EARSHOT_CHUNK;
+        self.waiting.drain(..read);
         self.speech
     }
 

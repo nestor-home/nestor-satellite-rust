@@ -14,19 +14,18 @@ use std::thread::JoinHandle;
 use async_trait::async_trait;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
-use tokio::sync::Notify;
 use tracing::{info, warn};
 
-use crate::audio::{AudioError, AudioSink, AudioSource, OPUS_RATES, SAMPLE_RATE, frame_samples};
+use crate::audio::{AudioError, AudioSink, AudioSource, Frames, OPUS_RATES, SAMPLE_RATE, frame_samples};
 
-const MIC_CHUNKS: usize = 50; // one second of 20 ms chunks
+const MIC_CHUNKS: usize = 50; // one second of 20 ms chunks, the freshest kept when nobody reads
 const SPEAKER_BUFFER_S: f64 = 0.5;
 
 /// The machine's microphone (the default input, or one whose name contains `device`).
 pub struct Microphone {
     device: Option<String>,
     rate: u32,
-    chunks: Arc<Chunks>,
+    chunks: Arc<Frames>,
     stream: Option<StreamThread>,
 }
 
@@ -42,7 +41,7 @@ pub struct Speaker {
 impl Microphone {
     /// The default input device.
     pub fn new() -> Self {
-        Self { device: None, rate: SAMPLE_RATE, chunks: Arc::new(Chunks::default()), stream: None }
+        Self { device: None, rate: SAMPLE_RATE, chunks: Arc::new(Frames::new(MIC_CHUNKS)), stream: None }
     }
 
     /// The first input device whose name contains `name`.
@@ -128,12 +127,7 @@ impl AudioSource for Microphone {
         if self.stream.is_none() {
             return Err(AudioError("the microphone is not started".into()));
         }
-        loop {
-            if let Some(chunk) = self.chunks.pop() {
-                return Ok(chunk);
-            }
-            self.chunks.ready.notified().await;
-        }
+        Ok(self.chunks.next().await)
     }
 
     async fn close(&mut self) {
@@ -211,29 +205,7 @@ fn opus_rate(device_rate: u32) -> u32 {
     if OPUS_RATES.contains(&device_rate) { device_rate } else { SAMPLE_RATE }
 }
 
-#[derive(Default)]
-struct Chunks {
-    queue: Mutex<VecDeque<Vec<i16>>>,
-    ready: Notify,
-}
-
-impl Chunks {
-    fn push(&self, chunk: Vec<i16>) {
-        if let Ok(mut queue) = self.queue.lock() {
-            if queue.len() == MIC_CHUNKS {
-                queue.pop_front(); // nobody reads: keep the freshest second
-            }
-            queue.push_back(chunk);
-        }
-        self.ready.notify_one();
-    }
-
-    fn pop(&self) -> Option<Vec<i16>> {
-        self.queue.lock().ok()?.pop_front()
-    }
-}
-
-fn capture<T>(device: &cpal::Device, config: StreamConfig, chunks: Arc<Chunks>) -> Result<cpal::Stream, AudioError>
+fn capture<T>(device: &cpal::Device, config: StreamConfig, chunks: Arc<Frames>) -> Result<cpal::Stream, AudioError>
 where
     T: SizedSample,
     f32: FromSample<T>,
@@ -397,14 +369,5 @@ mod tests {
     fn a_device_at_an_opus_rate_is_not_resampled() {
         assert_eq!(opus_rate(16_000), 16_000);
         assert_eq!(opus_rate(44_100), 48_000);
-    }
-
-    #[test]
-    fn the_microphone_queue_keeps_the_freshest_second() {
-        let chunks = Chunks::default();
-        for i in 0..60 {
-            chunks.push(vec![i]);
-        }
-        assert_eq!(chunks.pop(), Some(vec![10]));
     }
 }

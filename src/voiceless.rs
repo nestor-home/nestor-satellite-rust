@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
+use crate::client::{Given, Outlet};
 use crate::error::Result;
 use crate::i18n::Language;
 use crate::protocol::Waking;
@@ -14,24 +15,6 @@ use crate::sessions::{Hear, Means, MediaLink};
 /// Nothing to talk aloud with.
 #[derive(Default)]
 pub(crate) struct VoiceSetup {}
-
-/// Nothing given.
-#[derive(Default)]
-pub(crate) struct Given {
-    pub(crate) microphone: bool,
-    pub(crate) speaker: bool,
-    pub(crate) camera: bool,
-    pub(crate) detectors: bool,
-    pub(crate) speech_activity: bool,
-}
-
-/// What waking would tell the link: never, without a microphone.
-#[allow(dead_code)] // the gate calls it, and there is none
-pub(crate) trait Outlet: Send + Sync + 'static {
-    fn offer(&self, capability: &'static str, message: serde_json::Value) -> bool;
-    fn refuses_microphone(&self) -> bool;
-    fn changed(&self, state: Waking);
-}
 
 impl VoiceSetup {
     /// No microphone, no speaker, no camera.

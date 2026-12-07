@@ -30,7 +30,7 @@ use nestor_satellite::detectors::{EarshotVad, KeywordWakeWord};
 use nestor_satellite::devices::{Microphone, Speaker, device_names};
 use nestor_satellite::{
     Device, Enrollment, EnrollmentCode, Error, IDENTIFY, Language, Manifest, Observer, PairingUri, Satellite,
-    TEXT_INPUT, TokenStore,
+    TEXT_INPUT, TokenStore, Waking,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -239,9 +239,10 @@ fn follow_stdin(observer: Observer, typing: bool, talking: bool) {
     std::thread::spawn(move || {
         for line in std::io::stdin().lines().map_while(Result::ok) {
             let line = line.trim();
-            if talking && !(typing && !line.is_empty()) {
+            if talking && (line.is_empty() || !typing) {
                 // Refused, the satellite says why in its log.
-                if let Err(error) = observer.cancel().and_then(|cut| if cut { Ok(true) } else { observer.wake() }) {
+                let toggled = if observer.waking() == Waking::Awake { observer.cancel() } else { observer.wake() };
+                if let Err(error) = toggled {
                     tracing::warn!(%error, "not woken");
                 }
                 continue;
