@@ -119,8 +119,8 @@ pub(crate) async fn play(
                 }
                 match decoder.decode(&packet.payload) {
                     Ok(pcm) => {
-                        played(pcm);
                         sink.write(pcm).await?;
+                        played(pcm);
                     }
                     Err(error) => warn!(%error, "an undecodable audio packet from the core"),
                 }

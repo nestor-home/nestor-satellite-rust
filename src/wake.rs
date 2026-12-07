@@ -28,6 +28,7 @@
 //! The ports here need nothing; `nestor_satellite::detectors` (feature `wake`) implements them.
 
 use std::collections::VecDeque;
+use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -37,13 +38,14 @@ use fluent_bundle::FluentValue;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::audio::{AudioError, AudioSource, FRAME, Frames, bounded_push, frame_samples};
 use crate::client::{Backoff, Outlet};
 use crate::error::Result;
 use crate::i18n::Language;
 use crate::protocol::{AUDIO_CAPTURE, SPEECH_ACTIVITY, Waking};
+use crate::speech::resample;
 use crate::wire::{self, WakeIntent};
 
 /// W5: how recently the core's voice must have been played for `intent.listen` to open.
@@ -109,6 +111,8 @@ struct Detectors {
 /// One 20 ms frame of the microphone, and whether it is speech (`None`: no voice activity to tell).
 struct Heard {
     pcm: Vec<i16>,
+    /// The rate the microphone was open at.
+    rate: u32,
     speech: Option<bool>,
 }
 
@@ -275,7 +279,11 @@ impl Gate {
                             () = self.stop.notified() => break Ok(None),
                         }
                     };
-                    self.deafened();
+                    let why = match &ended {
+                        Ok(Some(error)) | Err(error) => error.clone(),
+                        Ok(None) => AudioError("the microphone is closed".into()),
+                    };
+                    self.deafened(why);
                     source.close().await;
                     match ended? {
                         Some(error) => error,
@@ -293,10 +301,11 @@ impl Gate {
         }
     }
 
-    /// The microphone as the voice's audio connection reads it, while it lives (W1, W4).
+    /// The microphone as the voice's audio connection reads it, while it lives (W1, W4), at the
+    /// rate it is open at now.
     pub(crate) fn reader(self: &Arc<Self>) -> Reader {
         self.state().readers += 1;
-        Reader { gate: self.clone() }
+        Reader { gate: self.clone(), rate: self.rate() }
     }
 
     /// The microphone whole, for a call a person opened: the voice stepped aside, nothing is listened
@@ -306,7 +315,7 @@ impl Gate {
         let mut state = self.state();
         state.tap = Some(frames.clone());
         self.turn(state, Waking::Asleep);
-        Tap { gate: self.clone(), frames }
+        Tap { gate: self.clone(), frames, rate: self.rate() }
     }
 
     /// A manual action (W2): whether it is awake now.
@@ -386,7 +395,7 @@ impl Gate {
             (Some(word), true) => word.hear(&pcm, rate),
             _ => None,
         };
-        let heard = Heard { pcm, speech };
+        let heard = Heard { pcm, rate, speech };
         let trigger = {
             let mut state = self.state();
             if state.tap.is_some() {
@@ -409,7 +418,7 @@ impl Gate {
                     self.trigger(&mut state, message, backlog)
                 }
                 Err(error) => {
-                    warn!(%error, "a wake word detection the protocol cannot carry: ignored");
+                    warn!("{}", self.language.say("wake-word-refused", &[("error", error.to_string().into())]));
                     return;
                 }
             }
@@ -462,10 +471,14 @@ impl Gate {
         }
     }
 
-    /// The microphone closed: asleep, and nobody is heard speaking any more (W6).
-    fn deafened(&self) {
+    /// The microphone closed (`why`): asleep, nobody is heard speaking any more (W6), and a call's
+    /// microphone ends.
+    fn deafened(&self, why: AudioError) {
         let mut state = self.state();
         state.open = false;
+        if let Some(tap) = &state.tap {
+            tap.fail(why);
+        }
         if std::mem::take(&mut state.speaking) {
             self.outlet.offer(SPEECH_ACTIVITY, wire::speech_activity(false));
         }
@@ -509,7 +522,12 @@ impl Listener {
             .name("nestor-wake".into())
             .spawn(move || {
                 for (pcm, rate) in received {
-                    gate.hear(pcm, rate, &mut detectors);
+                    let heard = std::panic::catch_unwind(AssertUnwindSafe(|| gate.hear(pcm, rate, &mut detectors)));
+                    if heard.is_err() {
+                        // A detector of the driver's broke: the device goes on without it, woken by hand.
+                        error!("{}", gate.language.say("wake-detection-failed", &[]));
+                        detectors = Detectors { word: None, vad: None };
+                    }
                     if done.send(()).is_err() {
                         return;
                     }
@@ -531,6 +549,8 @@ impl Listener {
 /// Dropped, the connection ended: asleep (W4).
 pub(crate) struct Reader {
     gate: Arc<Gate>,
+    /// The rate the connection encodes at, whatever the microphone opens at later.
+    rate: u32,
 }
 
 impl Drop for Reader {
@@ -546,7 +566,7 @@ impl Drop for Reader {
 #[async_trait]
 impl AudioSource for Reader {
     fn sample_rate(&self) -> u32 {
-        self.gate.rate()
+        self.rate
     }
 
     async fn read(&mut self) -> Result<Vec<i16>, AudioError> {
@@ -558,14 +578,14 @@ impl AudioSource for Reader {
             {
                 let mut state = gate.state();
                 if state.waking == Waking::Asleep {
-                    return Ok(vec![0; frame_samples(gate.rate())]); // W1
+                    return Ok(vec![0; frame_samples(self.rate)]); // W1
                 }
                 // Behind real time: silence is skipped, down to what speech detection cannot tell yet (W3).
                 while state.pending.len() > ONSET && state.pending.front().is_some_and(|f| f.speech == Some(false)) {
                     state.pending.pop_front();
                 }
                 if let Some(frame) = state.pending.pop_front() {
-                    return Ok(frame.pcm);
+                    return Ok(at(frame.pcm, frame.rate, self.rate));
                 }
             }
             arrived.await;
@@ -577,6 +597,8 @@ impl AudioSource for Reader {
 pub(crate) struct Tap {
     gate: Arc<Gate>,
     frames: Arc<Frames>,
+    /// The rate the call encodes at, whatever the microphone opens at later.
+    rate: u32,
 }
 
 impl Drop for Tap {
@@ -590,12 +612,18 @@ impl Drop for Tap {
 #[async_trait]
 impl AudioSource for Tap {
     fn sample_rate(&self) -> u32 {
-        self.gate.rate()
+        self.rate
     }
 
     async fn read(&mut self) -> Result<Vec<i16>, AudioError> {
-        self.frames.next().await
+        Ok(at(self.frames.next().await?, self.gate.rate(), self.rate))
     }
+}
+
+/// `pcm` heard at `from`, at the rate `to` of a connection that began before the microphone opened
+/// again at another rate.
+fn at(pcm: Vec<i16>, from: u32, to: u32) -> Vec<i16> {
+    if from == to { pcm } else { resample(&pcm, from, to) }
 }
 
 #[cfg(test)]
@@ -714,16 +742,16 @@ mod tests {
     }
 
     fn setup(word: bool, vad: bool) -> Setup {
-        setup_at(48_000, word, vad)
+        setup_at(48_000, word, vad.then(|| Box::new(Loud) as Box<dyn VoiceActivity>))
     }
 
-    fn setup_at(opens_at: u32, word: bool, vad: bool) -> Setup {
+    fn setup_at(opens_at: u32, word: bool, vad: Option<Box<dyn VoiceActivity>>) -> Setup {
         let (room, heard) = mpsc::unbounded_channel();
         let (asking, asked) = mpsc::unbounded_channel();
         let hearing = Hearing {
             source: Box::new(Room { heard, asked: asking, opens_at, rate: 48_000 }),
             word: word.then(|| Box::new(Word) as Box<dyn WakeWord>),
-            vad: vad.then(|| Box::new(Loud) as Box<dyn VoiceActivity>),
+            vad,
         };
         let link = Arc::new(Link { linked: AtomicBool::new(true), ..Link::default() });
         let gate = Gate::new(&hearing, link.clone(), Language::En);
@@ -776,13 +804,56 @@ mod tests {
 
     #[tokio::test]
     async fn the_microphone_is_sent_at_the_rate_it_opened_at() {
-        let mut setup = setup_at(16_000, false, false);
+        let mut setup = setup_at(16_000, false, None);
         setup.opened().await;
         let mut reader = setup.gate.reader();
         assert_eq!(reader.sample_rate(), 16_000);
         assert!(setup.gate.wake());
         setup.say(&[7]).await;
         assert_eq!(reader.read().await.unwrap(), vec![7; 320], "20 ms at 16 kHz");
+    }
+
+    #[tokio::test]
+    async fn an_audio_connection_keeps_its_rate_when_the_microphone_opens_at_another() {
+        let mut setup = setup_at(16_000, false, None);
+        let mut reader = setup.gate.reader(); // before it opens: 48 kHz, as the source said
+        setup.opened().await;
+        assert_eq!(reader.sample_rate(), 48_000);
+        assert!(setup.gate.wake());
+        setup.say(&[7]).await;
+        assert_eq!(reader.read().await.unwrap(), vec![7; 960], "20 ms at 48 kHz, still");
+    }
+
+    #[tokio::test]
+    async fn a_call_s_microphone_ends_when_the_microphone_fails() {
+        let mut setup = setup(false, false);
+        setup.opened().await;
+        let mut call = setup.gate.tap();
+        setup.say(&[1]).await;
+        drop(std::mem::replace(&mut setup.room, mpsc::unbounded_channel().0));
+        assert_eq!(read(&mut call, 1).await, [1]);
+        let ended = tokio::time::timeout(Duration::from_secs(1), call.read()).await.unwrap();
+        assert_eq!(ended, Err(AudioError("the room is gone".into())));
+    }
+
+    /// Breaks on a frame of 13.
+    struct Fragile;
+
+    impl VoiceActivity for Fragile {
+        fn speech(&mut self, pcm: &[i16], _sample_rate: u32) -> bool {
+            assert_ne!(pcm[0], 13, "a frame this detector cannot take");
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn a_detector_that_breaks_leaves_a_device_woken_by_hand() {
+        let mut setup = setup_at(48_000, false, Some(Box::new(Fragile)));
+        let mut reader = setup.gate.reader();
+        tokio::time::timeout(Duration::from_secs(1), setup.say(&[13, 1])).await.unwrap();
+        assert!(setup.gate.wake());
+        setup.say(&[13]).await;
+        assert_eq!(read(&mut reader, 1).await, [13], "heard without its detector");
     }
 
     #[tokio::test]

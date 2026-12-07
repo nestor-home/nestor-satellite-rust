@@ -167,7 +167,6 @@ impl Frames {
     }
 
     /// No frame will come any more: once the queue is read, [`next`](Self::next) returns `error`.
-    #[cfg_attr(not(feature = "audio"), allow(dead_code))] // the machine's microphone, once unplugged
     pub(crate) fn fail(&self, error: AudioError) {
         if let Ok(mut queue) = self.queue.lock() {
             queue.failed.get_or_insert(error);

@@ -114,7 +114,8 @@ fn part(folder: &Path, part: &str) -> Result<String, WakeWordError> {
             name.starts_with(part) && name.ends_with(".onnx")
         })
         .collect();
-    found.sort_by_key(|path| !path.to_string_lossy().ends_with(".int8.onnx"));
+    // The int8 one first, then by name: the same file on every machine.
+    found.sort_by_key(|path| (!path.to_string_lossy().ends_with(".int8.onnx"), path.clone()));
     found
         .first()
         .map(|path| path.display().to_string())
