@@ -22,10 +22,9 @@ use tokio::time::Instant;
 use tracing::{error, warn};
 
 use crate::audio::{AudioSink, frame_samples};
+#[cfg(test)]
+use crate::i18n::CORE_UNREACHABLE;
 use crate::i18n::{Language, SPOKEN_CODE};
-
-/// Said aloud by a device woken while Nestor cannot be reached.
-pub(crate) const CORE_UNREACHABLE: &str = "core-unreachable-spoken";
 
 /// Where the digits go, when the sentence is cut into clips.
 const SLOT: &str = "\u{0}";

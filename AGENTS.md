@@ -127,8 +127,10 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    goes out; awake from the word or `Observer::wake` until `intent.sleep` (any reason), `cancel()` or
    the loss of the link or the audio; `intent.listen` only within 3 s of the core's voice, confirmed by
    `observation.wake {by: listen}`. There is no continuous microphone, and no mute. The microphone is
-   read for the satellite's whole life by the gate's task, opened again with a growing delay when it
-   fails; the voice reads the gate, a call taps the whole microphone. Engines of the `wake` feature
+   read for the satellite's whole life by `Gate::run`, opened again with a growing delay when it
+   fails (cpal's `Microphone` fails its reads once unplugged), its detectors on a thread of their
+   own, never on the runtime's workers; the voice reads the gate, a call taps the whole microphone.
+   Woken with nobody to wake for, the link decides what to say (`Outlet::unreachable`). Engines of the `wake` feature
    have permissive licences only.
 
 ## Conformance

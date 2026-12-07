@@ -141,34 +141,51 @@ impl AudioSource for ToneSource {
 }
 
 /// Frames handed from where they are heard to where they are read, the freshest `capacity` kept
-/// when nobody reads.
+/// when nobody reads, until where they are heard fails.
 pub(crate) struct Frames {
-    queue: Mutex<VecDeque<Vec<i16>>>,
+    queue: Mutex<Queue>,
     ready: tokio::sync::Notify,
     capacity: usize,
 }
 
+#[derive(Default)]
+struct Queue {
+    frames: VecDeque<Vec<i16>>,
+    failed: Option<AudioError>,
+}
+
 impl Frames {
     pub(crate) fn new(capacity: usize) -> Self {
-        Self { queue: Mutex::new(VecDeque::new()), ready: tokio::sync::Notify::new(), capacity }
+        Self { queue: Mutex::default(), ready: tokio::sync::Notify::new(), capacity }
     }
 
     pub(crate) fn push(&self, frame: Vec<i16>) {
         if let Ok(mut queue) = self.queue.lock() {
-            bounded_push(&mut queue, frame, self.capacity);
+            bounded_push(&mut queue.frames, frame, self.capacity);
         }
         self.ready.notify_one();
     }
 
-    pub(crate) fn pop(&self) -> Option<Vec<i16>> {
-        self.queue.lock().ok()?.pop_front()
+    /// No frame will come any more: once the queue is read, [`next`](Self::next) returns `error`.
+    #[cfg_attr(not(feature = "audio"), allow(dead_code))] // the machine's microphone, once unplugged
+    pub(crate) fn fail(&self, error: AudioError) {
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.failed.get_or_insert(error);
+        }
+        self.ready.notify_one();
     }
 
-    /// The next frame, once there is one.
-    pub(crate) async fn next(&self) -> Vec<i16> {
+    /// The next frame, once there is one; the failure once there is none left.
+    pub(crate) async fn next(&self) -> Result<Vec<i16>, AudioError> {
         loop {
-            if let Some(frame) = self.pop() {
-                return frame;
+            {
+                let mut queue = self.queue.lock().map_err(|_| AudioError("the audio queue is poisoned".into()))?;
+                if let Some(frame) = queue.frames.pop_front() {
+                    return Ok(frame);
+                }
+                if let Some(error) = &queue.failed {
+                    return Err(error.clone());
+                }
             }
             self.ready.notified().await;
         }
@@ -268,13 +285,18 @@ mod tests {
         assert_eq!(sink.played(), [1, 2, 3]);
     }
 
-    #[test]
-    fn frames_nobody_reads_keep_the_freshest() {
+    #[tokio::test]
+    async fn frames_nobody_reads_keep_the_freshest_and_a_failure_comes_after_them() {
         let frames = Frames::new(50);
         for i in 0..60 {
             frames.push(vec![i]);
         }
-        assert_eq!(frames.pop(), Some(vec![10]));
+        frames.fail(AudioError("unplugged".into()));
+        assert_eq!(frames.next().await, Ok(vec![10]));
+        for _ in 11..60 {
+            frames.next().await.unwrap();
+        }
+        assert_eq!(frames.next().await, Err(AudioError("unplugged".into())));
     }
 
     #[test]

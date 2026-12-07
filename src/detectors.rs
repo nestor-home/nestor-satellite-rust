@@ -45,6 +45,8 @@ pub struct KeywordWakeWord {
     stream: OnlineStream,
     word: String,
     threshold: f32,
+    /// The frame in floats, kept from one frame to the next.
+    samples: Vec<f32>,
 }
 
 impl KeywordWakeWord {
@@ -72,7 +74,7 @@ impl KeywordWakeWord {
         let spotter = KeywordSpotter::create(&config)
             .ok_or_else(|| WakeWordError(format!("{}: not a keyword spotting model", folder.display())))?;
         let stream = spotter.create_stream();
-        Ok(Self { spotter, stream, word, threshold })
+        Ok(Self { spotter, stream, word, threshold, samples: Vec::new() })
     }
 }
 
@@ -83,8 +85,9 @@ impl WakeWord for KeywordWakeWord {
     }
 
     fn hear(&mut self, pcm: &[i16], sample_rate: u32) -> Option<Detection> {
-        let samples: Vec<f32> = pcm.iter().map(|&sample| f32::from(sample) / 32_768.0).collect();
-        self.stream.accept_waveform(sample_rate as i32, &samples);
+        self.samples.clear();
+        self.samples.extend(pcm.iter().map(|&sample| f32::from(sample) / 32_768.0));
+        self.stream.accept_waveform(sample_rate as i32, &self.samples);
         let mut found = None;
         while self.spotter.is_ready(&self.stream) {
             self.spotter.decode(&self.stream);
@@ -149,11 +152,6 @@ pub struct EarshotVad {
 }
 
 impl EarshotVad {
-    /// Speech from a score of 0.5, Earshot's default.
-    pub fn new() -> Self {
-        Self::with_threshold(0.5)
-    }
-
     /// Speech from a score of `threshold`, from 0 to 1.
     pub fn with_threshold(threshold: f32) -> Self {
         Self { detector: Box::default(), threshold, waiting: Vec::new(), speech: false }
@@ -161,14 +159,15 @@ impl EarshotVad {
 }
 
 impl Default for EarshotVad {
+    /// Speech from a score of 0.5, Earshot's default.
     fn default() -> Self {
-        Self::new()
+        Self::with_threshold(0.5)
     }
 }
 
 impl VoiceActivity for EarshotVad {
     fn speech(&mut self, pcm: &[i16], sample_rate: u32) -> bool {
-        self.waiting.extend(down(pcm, sample_rate));
+        down(pcm, sample_rate, &mut self.waiting);
         let (chunks, _) = self.waiting.as_chunks::<EARSHOT_CHUNK>();
         for chunk in chunks {
             self.speech = self.detector.predict_i16(chunk) >= self.threshold;
@@ -185,15 +184,17 @@ impl VoiceActivity for EarshotVad {
     }
 }
 
-/// `pcm` at 16 kHz: averaged down from a multiple of it (48 kHz), resampled otherwise.
-fn down(pcm: &[i16], sample_rate: u32) -> Vec<i16> {
+/// `pcm` at 16 kHz, added to `into`: averaged down from a multiple of it (48 kHz), resampled
+/// otherwise.
+fn down(pcm: &[i16], sample_rate: u32, into: &mut Vec<i16>) {
     if sample_rate.is_multiple_of(RATE) {
         let step = (sample_rate / RATE) as usize;
-        pcm.chunks(step)
-            .map(|group| (group.iter().map(|&s| i32::from(s)).sum::<i32>() / group.len() as i32) as i16)
-            .collect()
+        into.extend(
+            pcm.chunks(step)
+                .map(|group| (group.iter().map(|&s| i32::from(s)).sum::<i32>() / group.len() as i32) as i16),
+        );
     } else {
-        resample(pcm, sample_rate, RATE)
+        into.extend(resample(pcm, sample_rate, RATE));
     }
 }
 

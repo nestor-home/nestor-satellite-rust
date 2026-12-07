@@ -30,13 +30,13 @@ use crate::body::{Body, NoBody};
 use crate::codes::{Enrollment, EnrollmentCode, base_url};
 use crate::dispatch::{Dispatcher, Outcome};
 use crate::error::{Error, Result};
-use crate::i18n::Language;
+use crate::i18n::{CORE_UNREACHABLE, Language};
 use crate::pairing::{Display, Enroller, Handed, Pairing, Presenter, TokenStore, Voice, code_for};
 use crate::protocol::{self, EnrollmentMethod, Manifest, PairingMethod, Waking};
 use crate::sessions::{MediaIndicator, MediaLink, MediaSessions, VoiceHold};
 use crate::text::TextDisplay;
 use crate::update::{GRACE, Restart, Updater, Updates};
-use crate::voice::{Audio, Gate, VoiceSetup};
+use crate::voice::{Audio, Gate, RecordedVoice, VoiceSetup};
 #[cfg(feature = "voice")]
 use crate::wake::{VoiceActivity, WakeWord};
 use crate::wire::{self, Welcome};
@@ -167,10 +167,10 @@ impl Satellite {
         // unless the application installed its own first.
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = Client::builder().timeout(Duration::from_secs(10)).build()?;
-        let outlet = Arc::new(Wiring { shared: self.shared.clone(), body: self.body.clone() });
-        let audio = self.voice.open(outlet, self.presenter.language, self.backoff).await?;
-        // Dropped before its end (a timeout around `run`), the satellite stops hearing all the same.
-        let _hearing = Hearing(audio.gate.clone());
+        let language = self.presenter.language;
+        let (mut audio, hearing) = self.voice.open(language).await?;
+        let wiring = Wiring { shared: self.shared.clone(), body: self.body.clone(), voice: audio.recorded(), language };
+        audio.gate = hearing.as_ref().map(|hearing| Gate::new(hearing, Arc::new(wiring), language));
         self.shared.set_gate(audio.gate.clone());
         let session = Session { http: &http, audio: &audio };
         let late = async {
@@ -179,11 +179,25 @@ impl Satellite {
                 None => pending().await,
             }
         };
-        let restart = tokio::select! {
-            outcome = self.serve(&session) => outcome.map(|()| true),
-            () = late => Ok(true),
-            () = shutdown => Ok(false),
+        let working = async {
+            let restart = tokio::select! {
+                outcome = self.serve(&session) => outcome.map(|()| true),
+                () = late => Ok(true),
+                () = shutdown => Ok(false),
+            };
+            if let Some(gate) = &audio.gate {
+                gate.stop();
+            }
+            Ok::<_, Error>(restart)
         };
+        // The microphone is heard until the work stops it; it ends the run first only when it cannot.
+        let hearing = async {
+            match (&audio.gate, hearing) {
+                (Some(gate), Some(hearing)) => gate.run(hearing, Backoff::new(self.backoff.0, self.backoff.1)).await,
+                _ => Ok(()),
+            }
+        };
+        let restart = tokio::try_join!(working, hearing).and_then(|(restart, ())| restart);
         if self.shared.set_link(None) {
             self.body.connected(false);
         }
@@ -472,17 +486,6 @@ impl Satellite {
     }
 }
 
-/// Stops the microphone's gate when a run ends, however it ends.
-struct Hearing(Option<Arc<Gate>>);
-
-impl Drop for Hearing {
-    fn drop(&mut self) {
-        if let Some(gate) = &self.0 {
-            gate.abort();
-        }
-    }
-}
-
 /// What one run holds: the HTTP client, the open audio devices.
 struct Session<'a> {
     http: &'a Client,
@@ -715,10 +718,7 @@ impl SatelliteBuilder {
     pub fn build(mut self) -> Result<Satellite> {
         let satellite = &mut self.satellite;
         satellite.core = base_url(&satellite.core)?;
-        let voice = satellite.voice.given();
-        if voice.detectors && !voice.microphone {
-            return Err(Error::NoMicrophone);
-        }
+        satellite.voice.check()?;
         let given = self.given();
         let satellite = &mut self.satellite;
         for (capability, provided) in given {
@@ -824,8 +824,6 @@ pub(crate) struct Given {
     pub(crate) microphone: bool,
     pub(crate) speaker: bool,
     pub(crate) camera: bool,
-    /// A wake word or a voice activity detector, which listen to the microphone.
-    pub(crate) detectors: bool,
     pub(crate) speech_activity: bool,
 }
 
@@ -834,16 +832,19 @@ pub(crate) struct Given {
 pub(crate) trait Outlet: Send + Sync + 'static {
     /// Queue a message the SDK sends of itself: `false` when not linked or not allowed.
     fn offer(&self, capability: &'static str, message: Value) -> bool;
-    /// Linked to a core that does not take this microphone (not allowed, or no voice).
-    fn refuses_microphone(&self) -> bool;
+    /// Woken with nobody to wake for: say so (returns at once).
+    fn unreachable(&self);
     /// The microphone fell asleep or woke: returns at once.
     fn changed(&self, state: Waking);
 }
 
-/// What the microphone's waking tells the link and the body.
+/// What the microphone's waking tells the link, the body and the people around.
 struct Wiring {
     shared: Arc<Shared>,
     body: Arc<dyn Body>,
+    /// The bundled voice, through a real speaker.
+    voice: Option<Arc<RecordedVoice>>,
+    language: Language,
 }
 
 impl Outlet for Wiring {
@@ -851,9 +852,18 @@ impl Outlet for Wiring {
         self.shared.allows(capability) && self.shared.post(message)
     }
 
-    fn refuses_microphone(&self) -> bool {
+    /// Linked to a core that does not take this microphone, it only logs it; otherwise Nestor cannot
+    /// be reached, and the device says so with its recorded voice, unless it is speaking.
+    fn unreachable(&self) {
         let welcome = self.shared.welcome().filter(|_| self.shared.link().is_some());
-        welcome.is_some_and(|welcome| !(welcome.voice && welcome.capabilities.contains(protocol::AUDIO_CAPTURE)))
+        if welcome.is_some_and(|welcome| !(welcome.voice && welcome.capabilities.contains(protocol::AUDIO_CAPTURE))) {
+            warn!("{}", self.language.say("wake-not-allowed", &[]));
+            return;
+        }
+        warn!("{}", self.language.say("core-unreachable", &[]));
+        if let Some(voice) = self.voice.as_ref().filter(|voice| !voice.speaking()) {
+            voice.say(CORE_UNREACHABLE);
+        }
     }
 
     fn changed(&self, state: Waking) {

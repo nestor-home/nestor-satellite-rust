@@ -83,7 +83,7 @@ let satellite = Satellite::builder("http://nestor.local:8471", manifest, tokens)
     .source(Microphone::new())
     .sink(Speaker::new())
     .wake_word(KeywordWakeWord::new("kws-model/", "hey jarvis", None)?) // a sherpa-onnx model folder
-    .vad(EarshotVad::new()) // audio.speech_activity: says when people speak while it sleeps, sending no sound
+    .vad(EarshotVad::default()) // audio.speech_activity: says when people speak while it sleeps, sending no sound
     .body(MyBody) // MyBody::waking(state): asleep or awake, to show it
     .build()?;
 let button = satellite.observer();

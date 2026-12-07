@@ -417,7 +417,7 @@ mod voice {
     use async_trait::async_trait;
     use nestor_satellite::{
         AUDIO_CAPTURE, AUDIO_PLAYBACK, AudioError, AudioSource, RecordingSink, SPEECH_ACTIVITY, SilenceSource,
-        VoiceActivity,
+        ToneSource, VoiceActivity, Waking,
     };
 
     use super::*;
@@ -426,6 +426,7 @@ mod voice {
     async fn a_speaker_without_a_screen_says_its_code_with_the_bundled_voice_and_stops_once_paired() {
         let (url, core) = FakeCore { pending: 20, ..Default::default() }.serve().await;
         let (_dir, tokens) = tokens();
+        tokens.save("http://127.0.0.1:9", "enceinte-salon", "nst1_p0").unwrap();
         let speaker = RecordingSink::new();
         let satellite = builder(&url, &tokens).sink(speaker.clone()).build().unwrap();
         assert_eq!(
@@ -584,6 +585,25 @@ mod voice {
         let manifest = Manifest::new(device, [AUDIO_CAPTURE]).unwrap();
         let built = Satellite::builder("http://127.0.0.1:9", manifest, tokens).build();
         assert!(matches!(built, Err(Error::NotProvided(c)) if c == AUDIO_CAPTURE));
+    }
+
+    #[tokio::test]
+    async fn woken_while_nestor_cannot_be_reached_it_says_so_aloud_and_stays_asleep() {
+        let (_dir, tokens) = tokens();
+        tokens.save("http://127.0.0.1:9", "enceinte-salon", "nst1_p0").unwrap();
+        let speaker = RecordingSink::new();
+        let satellite =
+            builder("http://127.0.0.1:9", &tokens).source(ToneSource::new()).sink(speaker.clone()).build().unwrap();
+        let button = satellite.observer();
+        let pressed = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(!button.wake().unwrap(), "no core to send the microphone to");
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+        };
+        satellite.run_until(pressed).await.unwrap();
+        assert_eq!(button.waking(), Waking::Asleep);
+        let said = speaker.played().len() as f64 / 48_000.0;
+        assert!(said > 1.0, "\"I can't reach Nestor right now\": {said} s said");
     }
 
     struct Quiet;

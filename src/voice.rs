@@ -29,15 +29,15 @@ use webrtc::peer_connection::{
 
 use crate::audio::{AudioSink, AudioSource, Drain, SilenceSource};
 use crate::body::Body;
-use crate::client::{Backoff, Given, Outlet};
+use crate::client::{Backoff, Given};
 use crate::error::{Error, Result};
 use crate::i18n::Language;
 use crate::media::{self, Played};
 use crate::pairing::success;
 use crate::sessions::{Hear, Means, MediaLink};
 pub(crate) use crate::speech::RecordedVoice;
-pub(crate) use crate::wake::Gate;
-use crate::wake::{Hearing, VoiceActivity, WakeWord};
+pub(crate) use crate::wake::{Gate, Hearing};
+use crate::wake::{VoiceActivity, WakeWord};
 
 /// What the driver gave to talk aloud and film with, before the satellite runs.
 pub(crate) struct VoiceSetup {
@@ -85,7 +85,6 @@ impl VoiceSetup {
             microphone: self.source.is_some(),
             speaker: self.sink.is_some(),
             camera,
-            detectors: self.word.is_some() || self.vad.is_some(),
             speech_activity: self.vad.is_some(),
         }
     }
@@ -95,39 +94,40 @@ impl VoiceSetup {
         self.audible
     }
 
-    /// Open the speaker for the whole run, and the microphone, listened to for waking until
-    /// [`Audio::close`] (opened again when it fails, `backoff` apart); the camera opens only when a
-    /// session or a picture needs it. What the microphone wakes is told to `outlet`.
-    pub(crate) async fn open(
-        &mut self,
-        outlet: Arc<dyn Outlet>,
-        language: Language,
-        backoff: (Duration, Duration),
-    ) -> Result<Audio> {
+    /// A wake word or a voice activity detector listens to a microphone: refused without one.
+    pub(crate) fn check(&self) -> Result<()> {
+        if (self.word.is_some() || self.vad.is_some()) && self.source.is_none() {
+            return Err(Error::NoMicrophone);
+        }
+        Ok(())
+    }
+
+    /// Open the speaker for the whole run, its bundled voice in `language`; the microphone and what
+    /// listens to it come back to be heard through a [`Gate`] (none yet in the `Audio`). The camera
+    /// opens only when a session or a picture needs it.
+    pub(crate) async fn open(&mut self, language: Language) -> Result<(Audio, Option<Hearing>)> {
         let mut sink = self.sink.take().unwrap_or_else(|| Box::new(Drain));
         sink.start().await?;
         let sink = Arc::new(Mutex::new(sink));
         let voice = self.audible.then(|| Arc::new(RecordedVoice::new(sink.clone(), language)));
-        let gate = self.source.take().map(|source| {
-            let hearing = Hearing { source, word: self.word.take(), vad: self.vad.take() };
-            Gate::start(hearing, outlet, language, voice.clone(), backoff)
-        });
-        Ok(Audio {
-            gate,
+        let hearing = self.source.take().map(|source| Hearing { source, word: self.word.take(), vad: self.vad.take() });
+        let audio = Audio {
+            gate: None,
             voice,
             sink,
             #[cfg(feature = "video")]
             camera: self.camera.take().map(|camera| Arc::new(crate::video::CameraFeed::new(camera))),
             ice_servers: self.ice_servers.clone(),
             gathering_timeout: self.gathering_timeout,
-        })
+        };
+        Ok((audio, hearing))
     }
 }
 
 /// The audio devices, open while the satellite runs, and the camera.
 #[derive(Clone)]
 pub(crate) struct Audio {
-    /// The microphone, between the device and the core.
+    /// The microphone, between the device and the core (heard by [`Gate::run`]).
     pub(crate) gate: Option<Arc<Gate>>,
     /// The bundled voice, through a real speaker.
     voice: Option<Arc<RecordedVoice>>,
@@ -175,11 +175,8 @@ impl Audio {
         crate::session::means(self, link, films, calls)
     }
 
-    /// Release the devices.
+    /// Release the speaker and the camera (the microphone closes when [`Gate::run`] ends).
     pub(crate) async fn close(&self) {
-        if let Some(gate) = &self.gate {
-            gate.close().await;
-        }
         if let Some(voice) = &self.voice {
             voice.hush().await;
         }

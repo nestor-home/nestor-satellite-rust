@@ -205,7 +205,7 @@ fn satellite(run: Run, language: Language) -> Result<Satellite, String> {
         };
         if let (Some(word), Some(model)) = (run.wake_word, run.wake_model) {
             let word = KeywordWakeWord::new(model, &word, run.wake_threshold).map_err(|e| e.to_string())?;
-            builder = builder.wake_word(word).vad(EarshotVad::new());
+            builder = builder.wake_word(word).vad(EarshotVad::default());
         }
     }
     if let Some(camera) = run.camera {

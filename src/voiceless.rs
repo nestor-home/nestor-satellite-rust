@@ -2,11 +2,10 @@
 //! so the link and pairing hold no WebRTC nor Opus and no `cfg` of their own.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use crate::client::{Given, Outlet};
+use crate::client::{Backoff, Given, Outlet};
 use crate::error::Result;
 use crate::i18n::Language;
 use crate::protocol::Waking;
@@ -22,18 +21,18 @@ impl VoiceSetup {
         Given::default()
     }
 
+    /// Nothing listens to a microphone.
+    pub(crate) fn check(&self) -> Result<()> {
+        Ok(())
+    }
+
     /// No speaker to say the device code through.
     pub(crate) fn audible(&self) -> bool {
         false
     }
 
-    pub(crate) async fn open(
-        &mut self,
-        _outlet: Arc<dyn Outlet>,
-        _language: Language,
-        _backoff: (Duration, Duration),
-    ) -> Result<Audio> {
-        Ok(Audio { gate: None })
+    pub(crate) async fn open(&mut self, _language: Language) -> Result<(Audio, Option<Hearing>)> {
+        Ok((Audio { gate: None }, None))
     }
 }
 
@@ -74,15 +73,38 @@ impl RecordedVoice {
         match *self {}
     }
 
+    pub(crate) fn say(&self, _sentence: &str) {
+        match *self {}
+    }
+
+    pub(crate) fn speaking(&self) -> bool {
+        match *self {}
+    }
+
     pub(crate) async fn hush(&self) {
         match *self {}
     }
 }
 
+/// No microphone to hear: no value of this type exists.
+pub(crate) enum Hearing {}
+
 /// No microphone to wake: no value of this type exists.
 pub(crate) enum Gate {}
 
 impl Gate {
+    pub(crate) fn new(hearing: &Hearing, _outlet: Arc<dyn Outlet>, _language: Language) -> Arc<Self> {
+        match *hearing {}
+    }
+
+    pub(crate) async fn run(self: &Arc<Self>, _hearing: Hearing, _backoff: Backoff) -> Result<()> {
+        match **self {}
+    }
+
+    pub(crate) fn stop(&self) {
+        match *self {}
+    }
+
     pub(crate) fn waking(&self) -> Waking {
         match *self {}
     }
@@ -96,10 +118,6 @@ impl Gate {
     }
 
     pub(crate) fn handle(&self, _intent: crate::wire::WakeIntent) {
-        match *self {}
-    }
-
-    pub(crate) fn abort(&self) {
         match *self {}
     }
 }

@@ -15,6 +15,8 @@ use crate::error::Error;
 
 /// The sentence of the catalogue that says the device code aloud.
 pub(crate) const SPOKEN_CODE: &str = "pairing-code-spoken";
+/// Said aloud, recorded whole, by a device woken while Nestor cannot be reached.
+pub(crate) const CORE_UNREACHABLE: &str = "core-unreachable-spoken";
 
 /// A language the satellite speaks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]

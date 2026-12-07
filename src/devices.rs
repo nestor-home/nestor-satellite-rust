@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 
 use async_trait::async_trait;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample, StreamConfig};
+use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 use tracing::{info, warn};
 
 use crate::audio::{AudioError, AudioSink, AudioSource, Frames, OPUS_RATES, SAMPLE_RATE, frame_samples};
@@ -95,6 +95,8 @@ impl AudioSource for Microphone {
     }
 
     async fn start(&mut self) -> Result<(), AudioError> {
+        // A stream of its own: nothing of an earlier one, nor its failure, carries over.
+        self.chunks = Arc::new(Frames::new(MIC_CHUNKS));
         let chunks = self.chunks.clone();
         let wanted = self.device.clone();
         let (thread, rate) = StreamThread::spawn(move || {
@@ -127,7 +129,7 @@ impl AudioSource for Microphone {
         if self.stream.is_none() {
             return Err(AudioError("the microphone is not started".into()));
         }
-        Ok(self.chunks.next().await)
+        self.chunks.next().await
     }
 
     async fn close(&mut self) {
@@ -215,6 +217,7 @@ where
     let mut resampler = (rate != config.sample_rate).then(|| Resampler::new(config.sample_rate, rate));
     let chunk = frame_samples(rate);
     let mut pending: Vec<i16> = Vec::with_capacity(chunk * 2);
+    let failed = chunks.clone();
     device
         .build_input_stream(
             config,
@@ -232,7 +235,14 @@ where
                     chunks.push(pending.drain(..chunk).collect());
                 }
             },
-            |error| warn!(%error, "microphone stream"),
+            move |error: cpal::Error| match error.kind() {
+                // A glitch, or a stream that carries on by itself.
+                ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied => {
+                    warn!(%error, "microphone stream");
+                }
+                // Unplugged, or the stream must be built again: reading fails, the satellite opens it again.
+                _ => failed.fail(audio_error(error)),
+            },
             None,
         )
         .map_err(audio_error)
