@@ -149,10 +149,7 @@ async fn main() -> ExitCode {
             let language = run.language.unwrap_or_else(Language::from_env);
             let talking = run.enter_to_talk;
             if !run.text_only && run.wake_word.is_none() && !talking {
-                tracing::warn!(
-                    "nothing wakes this device: its microphone goes to Nestor only right after a question Nestor asks aloud; \
-                     give it a wake word (--wake-word) or press Enter to talk (--enter-to-talk)"
-                );
+                tracing::warn!("{}", language.sentence("no-trigger"));
             }
             let satellite = match satellite(run, language) {
                 Ok(satellite) => satellite,
@@ -160,7 +157,7 @@ async fn main() -> ExitCode {
             };
             let typing = satellite.manifest().declares(TEXT_INPUT);
             if typing || talking {
-                follow_stdin(satellite.observer(), typing, talking);
+                follow_stdin(satellite.observer(), language, typing, talking);
             }
             match satellite.run_until(shutdown()).await {
                 Ok(()) => ExitCode::SUCCESS,
@@ -235,7 +232,7 @@ fn camera_named(name: &str) -> Result<Box<dyn Camera>, String> {
 /// The lines typed on stdin, until it ends (the satellite goes on): with `typing`, each line is sent
 /// as typed text; with `talking`, an empty line (any line without `typing`) wakes the satellite, or
 /// cuts it off when awake.
-fn follow_stdin(observer: Observer, typing: bool, talking: bool) {
+fn follow_stdin(observer: Observer, language: Language, typing: bool, talking: bool) {
     std::thread::spawn(move || {
         for line in std::io::stdin().lines().map_while(Result::ok) {
             let line = line.trim();
@@ -243,7 +240,7 @@ fn follow_stdin(observer: Observer, typing: bool, talking: bool) {
                 // Refused, the satellite says why in its log.
                 let toggled = if observer.waking() == Waking::Awake { observer.cancel() } else { observer.wake() };
                 if let Err(error) = toggled {
-                    tracing::warn!(%error, "not woken");
+                    tracing::warn!("{}", language.describe(&error));
                 }
                 continue;
             }

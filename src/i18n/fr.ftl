@@ -43,3 +43,4 @@ waking = { $state ->
 core-unreachable = Réveillé, mais Nestor est injoignable : retour au sommeil.
 wake-not-allowed = Réveillé, mais Nestor ne prend pas le micro de cet appareil : retour au sommeil.
 wake-in-call = Pas réveillé : un appel a le micro.
+no-trigger = Rien ne réveille cet appareil : son micro ne part vers Nestor que juste après une question posée à voix haute par Nestor. Donnez-lui un mot de réveil (--wake-word) ou appuyez sur Entrée pour parler (--enter-to-talk).

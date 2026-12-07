@@ -107,11 +107,11 @@ impl Connection {
             let track = local_track(device, "microphone", RtpCodecKind::Audio, opus_codec())?;
             let sender = peer.add_track(track.clone() as Arc<dyn TrackLocal>).await?;
             let mut state = signals.state.clone();
-            // The call has the microphone whole from now on, the voice asleep (M5).
-            let microphone = gate.tap();
             tasks.spawn(async move {
                 if state.wait_for(|s| *s == RTCPeerConnectionState::Connected).await.is_ok() {
-                    log_end("microphone", media::send(microphone, track, sender)).await;
+                    // The call has the whole microphone from now on (nothing heard before it waits), the
+                    // voice asleep (M5).
+                    log_end("microphone", media::send(gate.tap(), track, sender)).await;
                 }
             });
         }

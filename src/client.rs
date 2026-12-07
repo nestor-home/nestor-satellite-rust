@@ -163,13 +163,15 @@ impl Satellite {
 
     /// [`run`](Self::run) until `shutdown` completes, then release the audio devices.
     pub async fn run_until(mut self, shutdown: impl Future<Output = ()>) -> Result<()> {
-        let outlet = Arc::new(Wiring { shared: self.shared.clone(), body: self.body.clone() });
-        let audio = self.voice.open(outlet, self.presenter.language, self.backoff).await?;
-        self.shared.set_gate(audio.gate.clone());
         // reqwest comes without a crypto provider: the process's is ring, which the SDK already uses,
         // unless the application installed its own first.
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = Client::builder().timeout(Duration::from_secs(10)).build()?;
+        let outlet = Arc::new(Wiring { shared: self.shared.clone(), body: self.body.clone() });
+        let audio = self.voice.open(outlet, self.presenter.language, self.backoff).await?;
+        // Dropped before its end (a timeout around `run`), the satellite stops hearing all the same.
+        let _hearing = Hearing(audio.gate.clone());
+        self.shared.set_gate(audio.gate.clone());
         let session = Session { http: &http, audio: &audio };
         let late = async {
             match &self.updates {
@@ -467,6 +469,17 @@ impl Satellite {
         let sessions =
             MediaSessions::new(means, outbox.clone(), voice.clone(), self.indicator.clone(), self.presenter.language);
         (voice, sessions)
+    }
+}
+
+/// Stops the microphone's gate when a run ends, however it ends.
+struct Hearing(Option<Arc<Gate>>);
+
+impl Drop for Hearing {
+    fn drop(&mut self) {
+        if let Some(gate) = &self.0 {
+            gate.abort();
+        }
     }
 }
 

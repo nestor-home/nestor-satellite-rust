@@ -98,4 +98,8 @@ impl Gate {
     pub(crate) fn handle(&self, _intent: crate::wire::WakeIntent) {
         match *self {}
     }
+
+    pub(crate) fn abort(&self) {
+        match *self {}
+    }
 }
