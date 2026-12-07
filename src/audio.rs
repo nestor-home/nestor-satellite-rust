@@ -76,18 +76,18 @@ pub(crate) fn check_rate(rate: u32) -> Result<u32, AudioError> {
     }
 }
 
-/// A device without a microphone still sends a (silent) stream: the core's turn taking expects one.
-///
-/// It returns 20 ms of silence at once; the SDK paces what it sends in real time.
+/// A microphone that hears nothing, in real time like any other: a device without one still sends a
+/// (silent) stream, the core's turn taking expects one.
 #[derive(Debug, Clone)]
 pub struct SilenceSource {
     sample_rate: u32,
+    clock: Clock,
 }
 
 impl SilenceSource {
     /// Silence at 48 kHz.
     pub fn new() -> Self {
-        Self { sample_rate: SAMPLE_RATE }
+        Self { sample_rate: SAMPLE_RATE, clock: Clock::default() }
     }
 }
 
@@ -104,7 +104,54 @@ impl AudioSource for SilenceSource {
     }
 
     async fn read(&mut self) -> Result<Vec<i16>, AudioError> {
+        self.clock.tick().await;
         Ok(vec![0; frame_samples(self.sample_rate)])
+    }
+}
+
+/// A microphone in a room where something always sounds: a steady 480 Hz tone, in real time. For
+/// tests and conformance runs, where what is sent must be told from silence (the core expects sound
+/// once it asked the device to listen).
+#[derive(Debug, Clone)]
+pub struct ToneSource {
+    clock: Clock,
+}
+
+impl ToneSource {
+    /// A tone at 48 kHz, a tenth of full scale.
+    pub fn new() -> Self {
+        Self { clock: Clock::default() }
+    }
+}
+
+impl Default for ToneSource {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[async_trait]
+impl AudioSource for ToneSource {
+    async fn read(&mut self) -> Result<Vec<i16>, AudioError> {
+        self.clock.tick().await;
+        // 100 samples a period at 48 kHz: 480 Hz, a whole number of periods in 20 ms.
+        Ok((0..frame_samples(SAMPLE_RATE)).map(|i| if i % 100 < 50 { 3_000 } else { -3_000 }).collect())
+    }
+}
+
+/// Paces a source that has nothing to wait for: one 20 ms frame every 20 ms, and no burst after a
+/// pause (a late reader is not owed the frames it missed).
+#[derive(Debug, Clone, Default)]
+struct Clock {
+    next: Option<tokio::time::Instant>,
+}
+
+impl Clock {
+    async fn tick(&mut self) {
+        let now = tokio::time::Instant::now();
+        let next = self.next.map_or(now, |next| next.max(now - FRAME)) + FRAME;
+        self.next = Some(next);
+        tokio::time::sleep_until(next).await;
     }
 }
 
@@ -150,10 +197,22 @@ impl AudioSink for Drain {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn silence_comes_in_20_ms_frames() {
-        let mut source = SilenceSource::new();
-        assert_eq!(source.read().await.unwrap(), vec![0; 960]);
+    #[tokio::test(start_paused = true)]
+    async fn silence_and_a_tone_come_in_20_ms_frames_in_real_time() {
+        let started = tokio::time::Instant::now();
+        let mut silence = SilenceSource::new();
+        let mut tone = ToneSource::new();
+        for _ in 0..50 {
+            assert_eq!(silence.read().await.unwrap(), vec![0; 960]);
+        }
+        for _ in 0..50 {
+            assert!(tone.read().await.unwrap().iter().all(|&sample| sample.abs() == 3_000));
+        }
+        assert_eq!(started.elapsed(), Duration::from_secs(2), "50 frames of each, one second each");
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        silence.read().await.unwrap();
+        silence.read().await.unwrap();
+        assert_eq!(started.elapsed(), Duration::from_millis(7_020), "no burst after a pause");
     }
 
     #[tokio::test]

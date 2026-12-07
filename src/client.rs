@@ -4,8 +4,10 @@
 //! (manifest and token) then `welcome`, intents (acknowledged), observations and typed text. With
 //! the `voice` feature, a device allowed audio also offers WebRTC once welcomed, for audio only, when
 //! the core talks (`welcome.voice`). Sessions a person opens to watch or call through the device, and
-//! still pictures, follow the rules of [`crate::sessions`]. With an [`Updater`], it reports and
-//! installs newer versions of its software ([`crate::update`]).
+//! still pictures, follow the rules of [`crate::sessions`]. The microphone goes to the core only
+//! while the device is awake, from its wake word or [`Observer::wake`] to the core's `intent.sleep`
+//! (`crate::wake`). With an [`Updater`], it reports and installs newer versions of its software
+//! ([`crate::update`]).
 
 use std::collections::{BTreeSet, HashSet};
 use std::future::{Future, pending};
@@ -23,18 +25,20 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tracing::{debug, info, warn};
 
 #[cfg(feature = "voice")]
-use crate::audio::{AudioSink, AudioSource, Drain, SilenceSource};
+use crate::audio::{AudioSink, AudioSource, Drain, ToneSource};
 use crate::body::{Body, NoBody};
 use crate::codes::{Enrollment, EnrollmentCode, base_url};
 use crate::dispatch::{Dispatcher, Outcome};
 use crate::error::{Error, Result};
 use crate::i18n::Language;
 use crate::pairing::{Display, Enroller, Handed, Pairing, Presenter, TokenStore, Voice, code_for};
-use crate::protocol::{self, EnrollmentMethod, Manifest, PairingMethod};
+use crate::protocol::{self, EnrollmentMethod, Manifest, PairingMethod, Waking};
 use crate::sessions::{MediaIndicator, MediaLink, MediaSessions, VoiceHold};
 use crate::text::TextDisplay;
 use crate::update::{GRACE, Restart, Updater, Updates};
-use crate::voice::{Audio, VoiceSetup};
+use crate::voice::{Audio, Gate, Outlet, VoiceSetup};
+#[cfg(feature = "voice")]
+use crate::wake::{VoiceActivity, WakeWord};
 use crate::wire::{self, Welcome};
 
 /// Where an enrollment code handed in is waiting for the pairing in progress.
@@ -159,7 +163,9 @@ impl Satellite {
 
     /// [`run`](Self::run) until `shutdown` completes, then release the audio devices.
     pub async fn run_until(mut self, shutdown: impl Future<Output = ()>) -> Result<()> {
-        let audio = self.voice.open().await?;
+        let outlet = Arc::new(Wiring { shared: self.shared.clone(), body: self.body.clone() });
+        let audio = self.voice.open(outlet, self.presenter.language, self.backoff).await?;
+        self.shared.set_gate(audio.gate.clone());
         // reqwest comes without a crypto provider: the process's is ring, which the SDK already uses,
         // unless the application installed its own first.
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -179,6 +185,7 @@ impl Satellite {
         if self.shared.set_link(None) {
             self.body.connected(false);
         }
+        self.shared.set_gate(None);
         audio.close().await;
         match (restart?, &self.updates) {
             (true, Some(updates)) => Ok((updates.restart)()?),
@@ -222,10 +229,8 @@ impl Satellite {
         if let Some(token) = self.tokens.load(&self.core, device) {
             return Ok(token);
         }
-        let presenter = Presenter {
-            speech: self.speaks.then(|| session.audio.spoken_code(self.presenter.language)).flatten(),
-            ..self.presenter.clone()
-        };
+        let presenter =
+            Presenter { speech: self.speaks.then(|| session.audio.recorded()).flatten(), ..self.presenter.clone() };
         let token = Pairing {
             http: session.http,
             core: &self.core,
@@ -282,6 +287,13 @@ impl Satellite {
                                 Outcome::Reply(reply) => Some(reply),
                             Outcome::Update { reply, version } => {
                                 self.update(version, &outbox, &installed, &mut tasks);
+                                Some(reply)
+                            }
+                            Outcome::Wake { reply, wake } => {
+                                match self.shared.gate() {
+                                    Some(gate) => gate.handle(wake),
+                                    None => debug!("intent.listen or intent.sleep without a microphone: ignored"),
+                                }
                                 Some(reply)
                             }
                             Outcome::Media { reply, of, media: asked } => {
@@ -537,13 +549,33 @@ impl SatelliteBuilder {
         self
     }
 
-    /// Audio both ways without a sound card (tests, conformance runs): silence is sent, the core's
-    /// voice is decoded and dropped, and no device code is said.
+    /// Audio both ways without a sound card (tests, conformance runs): a microphone that hears a
+    /// steady tone ([`ToneSource`]), the core's voice decoded and dropped, and no device code said.
     #[cfg(feature = "voice")]
-    pub fn null_audio(mut self) -> Self {
-        self.satellite.voice.source = Some(Box::new(SilenceSource::new()));
+    pub fn test_audio(mut self) -> Self {
+        self.satellite.voice.source = Some(Box::new(ToneSource::new()));
         self.satellite.voice.sink = Some(Box::new(Drain));
         self.satellite.voice.audible = false;
+        self
+    }
+
+    /// The device's wake word, heard in the [`source`](Self::source) on the device: the microphone
+    /// goes to the core from the end of the word until the core puts it back to sleep. Without one,
+    /// only [`Observer::wake`] (a button, a touch) wakes it, or the core right after a question it
+    /// asked aloud. `nestor_satellite::detectors` (feature `wake`) has one.
+    #[cfg(feature = "voice")]
+    pub fn wake_word(mut self, word: impl WakeWord) -> Self {
+        self.satellite.voice.word = Some(Box::new(word));
+        self
+    }
+
+    /// Tells speech in the [`source`](Self::source) on the device: the satellite declares
+    /// `audio.speech_activity` and says when people speak while it sleeps, sending no sound; awake,
+    /// what was heard since the word catches up with real time. `nestor_satellite::detectors`
+    /// (feature `wake`) has one.
+    #[cfg(feature = "voice")]
+    pub fn vad(mut self, vad: impl VoiceActivity) -> Self {
+        self.satellite.voice.vad = Some(Box::new(vad));
         self
     }
 
@@ -670,6 +702,10 @@ impl SatelliteBuilder {
     pub fn build(mut self) -> Result<Satellite> {
         let satellite = &mut self.satellite;
         satellite.core = base_url(&satellite.core)?;
+        let voice = satellite.voice.given();
+        if voice.detectors && !voice.microphone {
+            return Err(Error::NoMicrophone);
+        }
         let given = self.given();
         let satellite = &mut self.satellite;
         for (capability, provided) in given {
@@ -710,17 +746,18 @@ impl SatelliteBuilder {
     }
 
     /// The capabilities the builder declares, and whether it was given what carries each out.
-    fn given(&self) -> [(&'static str, bool); 7] {
+    fn given(&self) -> [(&'static str, bool); 8] {
         let satellite = &self.satellite;
-        let (microphone, speaker, camera) = satellite.voice.given();
+        let voice = satellite.voice.given();
         [
-            (protocol::VIDEO_CAPTURE, camera),
+            (protocol::VIDEO_CAPTURE, voice.camera),
             (protocol::MEDIA_INDICATOR, satellite.indicator.is_some()),
             (protocol::UPDATE, self.updater.is_some()),
             (protocol::TEXT_INPUT, self.typed),
             (protocol::TEXT_DISPLAY, satellite.text.is_some()),
-            (protocol::AUDIO_CAPTURE, microphone),
-            (protocol::AUDIO_PLAYBACK, speaker),
+            (protocol::AUDIO_CAPTURE, voice.microphone),
+            (protocol::AUDIO_PLAYBACK, voice.speaker),
+            (protocol::SPEECH_ACTIVITY, voice.speech_activity),
         ]
     }
 }
@@ -768,8 +805,35 @@ impl Body for Announced {
     }
 }
 
-/// Reports observations, sends typed text and tells whether the link is up, while the satellite
-/// runs.
+/// What the microphone's waking tells the link and the body.
+struct Wiring {
+    shared: Arc<Shared>,
+    body: Arc<dyn Body>,
+}
+
+impl Outlet for Wiring {
+    fn offer(&self, capability: &'static str, message: Value) -> bool {
+        let allowed = self.shared.welcome().is_some_and(|welcome| welcome.capabilities.contains(capability));
+        match self.shared.link() {
+            Some(link) if allowed && self.shared.declared.contains(capability) => {
+                link.send(message.to_string()).is_ok()
+            }
+            _ => false,
+        }
+    }
+
+    fn refuses_microphone(&self) -> bool {
+        let welcome = self.shared.welcome().filter(|_| self.shared.link().is_some());
+        welcome.is_some_and(|welcome| !(welcome.voice && welcome.capabilities.contains(protocol::AUDIO_CAPTURE)))
+    }
+
+    fn changed(&self, state: Waking) {
+        self.body.waking(state);
+    }
+}
+
+/// Reports observations, sends typed text, wakes the microphone and tells whether the link is up,
+/// while the satellite runs.
 #[derive(Clone)]
 pub struct Observer {
     shared: Arc<Shared>,
@@ -781,9 +845,31 @@ impl Observer {
         self.send(protocol::PERSON_DETECTION, wire::PERSON_DETECTED, wire::person_detected(count, confidence)?)
     }
 
-    /// Report that voice activity started (`true`) or stopped; `false` when not connected.
-    pub fn speech_activity(&self, active: bool) -> Result<bool> {
-        self.send(protocol::SPEECH_ACTIVITY, wire::SPEECH_ACTIVITY, wire::speech_activity(active))
+    /// A person woke the device (a button, a touch, its program): its microphone goes to the core
+    /// at once, until the core puts it back to sleep or [`cancel`](Self::cancel). `false` when it
+    /// cannot: not running, no link or no audio to the core (the device says so, aloud with a
+    /// speaker), or a call has the microphone. Any thread may call it; it returns at once.
+    pub fn wake(&self) -> Result<bool> {
+        Ok(self.gate()?.is_some_and(|gate| gate.wake()))
+    }
+
+    /// A person cut the device off while awake: back to sleep, the core told. `false` when it was
+    /// not awake.
+    pub fn cancel(&self) -> Result<bool> {
+        Ok(self.gate()?.is_some_and(|gate| gate.cancel()))
+    }
+
+    /// Where the microphone stands: asleep or awake.
+    pub fn waking(&self) -> Waking {
+        self.shared.gate().map_or(Waking::Asleep, |gate| gate.waking())
+    }
+
+    /// The microphone's gate while the satellite runs; an error when it has no microphone.
+    fn gate(&self) -> Result<Option<Arc<Gate>>> {
+        if !self.shared.declared.contains(protocol::AUDIO_CAPTURE) {
+            return Err(Error::CapabilityNotAllowed { message_type: wire::WAKE, capability: protocol::AUDIO_CAPTURE });
+        }
+        Ok(self.shared.gate())
     }
 
     /// Send what a person typed (1 to 4,000 characters): a turn of the room's conversation, answered
@@ -854,6 +940,8 @@ struct Shared {
     /// The welcomed link's outbox.
     link: StdMutex<Option<mpsc::UnboundedSender<String>>>,
     connections: AtomicUsize,
+    /// The microphone, while the satellite runs.
+    gate: StdMutex<Option<Arc<Gate>>>,
 }
 
 impl Shared {
@@ -870,6 +958,16 @@ impl Shared {
         self.welcome.lock().ok().and_then(|w| w.clone())
     }
 
+    fn gate(&self) -> Option<Arc<Gate>> {
+        self.gate.lock().ok().and_then(|gate| gate.clone())
+    }
+
+    fn set_gate(&self, gate: Option<Arc<Gate>>) {
+        if let Ok(mut current) = self.gate.lock() {
+            *current = gate;
+        }
+    }
+
     fn set_welcome(&self, welcome: Welcome) {
         if let Ok(mut current) = self.welcome.lock() {
             *current = Some(welcome);
@@ -880,7 +978,7 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{Device, PERSON_DETECTION, SPEECH_ACTIVITY, TEXT_INPUT};
+    use crate::protocol::{AUDIO_CAPTURE, Device, IDENTIFY, PERSON_DETECTION, TEXT_INPUT};
 
     fn observer(capabilities: &[&str]) -> (Satellite, Observer) {
         let device = Device::new("capteur-entree", "esp32", "entree").unwrap();
@@ -896,10 +994,8 @@ mod tests {
     #[test]
     fn an_observation_needs_its_capability_declared() {
         let (_satellite, observer) = observer(&[PERSON_DETECTION]);
-        assert!(matches!(
-            observer.speech_activity(true),
-            Err(Error::CapabilityNotAllowed { capability: SPEECH_ACTIVITY, .. })
-        ));
+        assert!(matches!(observer.wake(), Err(Error::CapabilityNotAllowed { capability: AUDIO_CAPTURE, .. })));
+        assert!(matches!(observer.cancel(), Err(Error::CapabilityNotAllowed { capability: AUDIO_CAPTURE, .. })));
         assert!(!observer.person_detected(1, 0.9).unwrap(), "not connected: nothing is queued");
         assert!(observer.person_detected(1, 1.5).is_err(), "a confidence is between 0 and 1");
         assert!(!observer.input_text("bonjour").unwrap(), "typed text is declared by the builder");
@@ -908,11 +1004,11 @@ mod tests {
 
     #[test]
     fn a_message_the_household_did_not_allow_is_refused() {
-        let (satellite, observer) = observer(&[PERSON_DETECTION, SPEECH_ACTIVITY]);
+        let (satellite, observer) = observer(&[PERSON_DETECTION, IDENTIFY]);
         satellite.shared.set_welcome(Welcome {
             device_id: "capteur-entree".into(),
             room: "entree".into(),
-            capabilities: BTreeSet::from([SPEECH_ACTIVITY.to_owned()]),
+            capabilities: BTreeSet::from([IDENTIFY.to_owned()]),
             voice: true,
         });
         assert!(matches!(
@@ -923,7 +1019,6 @@ mod tests {
             observer.input_text("bonjour"),
             Err(Error::CapabilityNotAllowed { capability: TEXT_INPUT, .. })
         ));
-        assert!(!observer.speech_activity(false).unwrap());
         assert!(!observer.is_connected());
     }
 

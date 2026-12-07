@@ -124,6 +124,75 @@ impl Expression {
     }
 }
 
+/// What woke the device (`observation.wake`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WakeBy {
+    /// Its wake word, heard on the device.
+    Word,
+    /// A button, a touch, its program.
+    Manual,
+    /// The core's `intent.listen`, taken right after its voice played (W5).
+    Listen,
+}
+
+/// Why the core puts the device to sleep (`intent.sleep`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SleepReason {
+    /// The answer was played and asks nothing back.
+    Answered,
+    /// Nobody spoke after the wake: a false wake.
+    NoSpeech,
+}
+
+impl WakeBy {
+    /// Every way of waking, in the schema's order.
+    pub const ALL: [Self; 3] = [Self::Word, Self::Manual, Self::Listen];
+
+    /// The wire name (`"word"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Word => "word",
+            Self::Manual => "manual",
+            Self::Listen => "listen",
+        }
+    }
+}
+
+impl SleepReason {
+    /// Every reason, in the schema's order.
+    pub const ALL: [Self; 2] = [Self::Answered, Self::NoSpeech];
+
+    /// The wire name (`"no_speech"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Answered => "answered",
+            Self::NoSpeech => "no_speech",
+        }
+    }
+}
+
+/// Where the microphone stands, for the device to show it ([`Body::waking`](crate::Body::waking)).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Waking {
+    /// Only silence goes to the core; the device listens for its word on its own.
+    #[default]
+    Asleep,
+    /// The microphone goes to the core: show that it listens.
+    Awake,
+}
+
+impl Waking {
+    /// Its name (`"asleep"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Asleep => "asleep",
+            Self::Awake => "awake",
+        }
+    }
+}
+
 impl fmt::Display for Behavior {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

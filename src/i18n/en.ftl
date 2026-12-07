@@ -4,6 +4,8 @@ pairing-code-shown = To pair this device, type this code in Nestor:
 # Said aloud, digits one by one. The bundled voice plays a recorded clip for each piece of text between
 # the digits (voice/, recorded by nestor-satellite-python's scripts/voice.py): record them again after a change.
 pairing-code-spoken = Pairing code: { $digits }. I repeat: { $digits }.
+# Said aloud by a device woken while Nestor cannot be reached, from one recorded clip: record it again after a change.
+core-unreachable-spoken = I can't reach Nestor right now.
 pairing-headless = This device has no screen and no voice: to pair it, create an enrollment code in Nestor and set NESTOR_PAIRING_URI.
 pairing-paired = Paired with Nestor.
 pairing-expired = The pairing code expired. Here is a new one.
@@ -32,3 +34,12 @@ link-insecure = Nestor does not let this device film over a plain connection: re
 media-refused = Nestor asked for a camera or a call this device was not allowed or cannot give: refused.
 media-failed = A session with Nestor failed ({ $error }).
 media-timed-out = The session reached its { $seconds } s limit: ended.
+
+microphone-failed = The microphone failed ({ $error }): trying again in { $seconds } s.
+waking = { $state ->
+        [awake] Listening.
+       *[asleep] Asleep.
+    }
+core-unreachable = Woken, but Nestor cannot be reached: back to sleep.
+wake-not-allowed = Woken, but Nestor does not take this device's microphone: back to sleep.
+wake-in-call = Not woken: a call has the microphone.

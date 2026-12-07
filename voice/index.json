@@ -18,7 +18,8 @@
       "8": "en/8.wav",
       "9": "en/9.wav",
       "Pairing code": "en/pairing-code.wav",
-      "I repeat": "en/i-repeat.wav"
+      "I repeat": "en/i-repeat.wav",
+      "I can't reach Nestor right now": "en/i-can-t-reach-nestor-right-now.wav"
     },
     "fr": {
       "0": "fr/0.wav",
@@ -32,7 +33,8 @@
       "8": "fr/8.wav",
       "9": "fr/9.wav",
       "Code d'appairage": "fr/code-d-appairage.wav",
-      "Je répète": "fr/je-repete.wav"
+      "Je répète": "fr/je-repete.wav",
+      "Je n'arrive pas à joindre Nestor pour le moment": "fr/je-n-arrive-pas-a-joindre-nestor-pour-le-moment.wav"
     }
   }
 }

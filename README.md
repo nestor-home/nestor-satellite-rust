@@ -16,12 +16,14 @@ Nestor server.
 | (none)  | pairing, the link, intents, observations, text (`text.input`, `text.display`)           |
 | `voice` | WebRTC audio (Opus) with your own `AudioSource`/`AudioSink`, the device code said aloud, calls |
 | `audio` | `voice` with the machine's microphone and speaker (cpal)                                |
+| `wake`  | `voice` with a wake word (sherpa-onnx keyword spotting) and voice activity (Earshot)    |
 | `video` | `voice` with a `Camera` filmed in VP8 (pure Rust) and still pictures in JPEG            |
 | `cli`   | the `nestor-satellite` command                                                          |
 
 Capabilities follow what the satellite is given: a text display declares `text.display`,
 `text_input()` declares `text.input`, a microphone `audio.capture`, a speaker `audio.playback`, a
-camera `video.capture`, a media indicator `media.indicator`.
+voice activity detector `audio.speech_activity`, a camera `video.capture`, a media indicator
+`media.indicator`.
 
 A screen with a keyboard, no WebRTC:
 
@@ -68,6 +70,34 @@ async fn main() -> nestor_satellite::Result<()> {
 }
 ```
 
+The microphone goes to Nestor only while the device is awake; asleep, it sends silence. Something
+wakes it: its word, heard on the device, or a person through its program (a button, a touch). Nestor
+puts it back to sleep once it has answered, and may keep listening right after a question it asked
+aloud. A device with no trigger never sends its microphone otherwise. Woken while Nestor cannot be
+reached, a device with a speaker says so in its own recorded voice and goes back to sleep.
+
+```rust
+use nestor_satellite::detectors::{EarshotVad, KeywordWakeWord}; // --features wake
+
+let satellite = Satellite::builder("http://nestor.local:8471", manifest, tokens)
+    .source(Microphone::new())
+    .sink(Speaker::new())
+    .wake_word(KeywordWakeWord::new("kws-model/", "hey jarvis", None)?) // a sherpa-onnx model folder
+    .vad(EarshotVad::new()) // audio.speech_activity: says when people speak while it sleeps, sending no sound
+    .body(MyBody) // MyBody::waking(state): asleep or awake, to show it
+    .build()?;
+let button = satellite.observer();
+// from any thread: button.wake() wakes it, button.cancel() cuts it off
+```
+
+`KeywordWakeWord` takes any word the model can spell, with a sherpa-onnx keyword spotting model
+such as the English
+[`sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01`](https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2)
+(Apache-2.0, download and unpack it). The `wake` feature links sherpa-onnx's prebuilt static library
+(Apache-2.0, with ONNX Runtime), which its build script downloads from GitHub for macOS and Linux,
+x86_64 and arm64. Earshot (MIT or Apache-2.0) is pure Rust. `WakeWord` and `VoiceActivity` are
+traits: plug another engine in.
+
 A camera (`--features video`) is filmed only in a session a person opens in Nestor, and a
 microphone with a speaker also takes calls. The SDK keeps the rules itself: it connects only when its
 link asks, for what it was allowed, ends the session when told, at its time limit or when the link
@@ -102,6 +132,8 @@ cargo install nestor-satellite --features cli
 NESTOR_PAIRING_URI='nestor+http://nestor.local:8471/?code=K7QF2M9X' nestor-satellite run --room salon
 nestor-satellite run --core http://nestor.local:8471 --room bureau --text-only   # lines in, answers out
 nestor-satellite run --core https://nestor.example.org --room entree --camera /dev/video0  # watched, called
+nestor-satellite run --core http://nestor.local:8471 --room salon --wake-word "hey jarvis" --wake-model kws-model/
+nestor-satellite run --core http://nestor.local:8471 --room bureau --enter-to-talk   # Enter talks, Enter cuts off
 ```
 
 Building needs Rust 1.91+ and a C compiler; the `voice` feature also needs `cmake`, and on Linux

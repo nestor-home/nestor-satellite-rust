@@ -4,6 +4,8 @@ pairing-code-shown = Pour appairer cet appareil, saisissez ce code dans Nestor :
 # Dit à voix haute, chiffre par chiffre. La voix fournie joue un extrait enregistré pour chaque texte entre
 # les chiffres (voice/, enregistré par scripts/voice.py de nestor-satellite-python) : le réenregistrer après une modification.
 pairing-code-spoken = Code d'appairage : { $digits }. Je répète : { $digits }.
+# Dit à voix haute par un appareil réveillé quand Nestor est injoignable, d'un seul extrait enregistré : le réenregistrer après une modification.
+core-unreachable-spoken = Je n'arrive pas à joindre Nestor pour le moment.
 pairing-headless = Cet appareil n'a ni écran ni voix : pour l'appairer, créez un code d'enrôlement dans Nestor et renseignez NESTOR_PAIRING_URI.
 pairing-paired = Appairé avec Nestor.
 pairing-expired = Le code d'appairage a expiré. En voici un nouveau.
@@ -32,3 +34,12 @@ link-insecure = Nestor ne laisse pas cet appareil filmer sur une connexion non c
 media-refused = Nestor a demandé une caméra ou un appel que cet appareil n'a pas le droit ou pas les moyens de donner : refusé.
 media-failed = Une session avec Nestor a échoué ({ $error }).
 media-timed-out = La session a atteint sa limite de { $seconds } s : terminée.
+
+microphone-failed = Le micro a échoué ({ $error }) : nouvel essai dans { $seconds } s.
+waking = { $state ->
+        [awake] J'écoute.
+       *[asleep] Endormi.
+    }
+core-unreachable = Réveillé, mais Nestor est injoignable : retour au sommeil.
+wake-not-allowed = Réveillé, mais Nestor ne prend pas le micro de cet appareil : retour au sommeil.
+wake-in-call = Pas réveillé : un appel a le micro.

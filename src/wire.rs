@@ -1,7 +1,9 @@
 //! Messages on the link: one JSON envelope `{"type", "id", "at", "payload"}` per WebSocket text frame.
 //!
-//! The satellite sends `hello` first, then `ack`s, observations, typed text, `update.status` and
-//! `media.snapshot`; the core sends `welcome` and `intent.*` (`intent.media.*` included). Decoding is as strict as the server's: exactly the four envelope keys,
+//! The satellite sends `hello` first, then `ack`s, observations (`observation.wake` and
+//! `observation.wake.cancelled` included), typed text, `update.status` and `media.snapshot`; the core
+//! sends `welcome` and `intent.*` (`intent.media.*`, `intent.listen` and `intent.sleep` included).
+//! Decoding is as strict as the server's: exactly the four envelope keys,
 //! an id of 1 to 64 characters, an ISO 8601 time, and a payload without unknown fields. A message
 //! *type* this SDK does not know is not an error, though ([`Message::Unknown`]): a newer core does
 //! not break an older driver.
@@ -13,7 +15,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::protocol::{Behavior, Expression, Manifest, ProtocolError};
+use crate::protocol::{Behavior, Expression, Manifest, ProtocolError, SleepReason, WakeBy};
 
 /// `hello`: the first message of a link, the device's manifest and its token.
 pub const HELLO: &str = "hello";
@@ -25,6 +27,10 @@ pub const INPUT_TEXT: &str = "input.text";
 pub const PERSON_DETECTED: &str = "observation.person.detected";
 /// `observation.speech.activity`: voice activity started or stopped.
 pub const SPEECH_ACTIVITY: &str = "observation.speech.activity";
+/// `observation.wake`: the device woke, its microphone goes to the core.
+pub const WAKE: &str = "observation.wake";
+/// `observation.wake.cancelled`: a person cut the device off while it was awake.
+pub const WAKE_CANCELLED: &str = "observation.wake.cancelled";
 /// `update.status`: where the device's own software stands.
 pub const UPDATE_STATUS: &str = "update.status";
 /// `media.snapshot`: a still picture the core asked for.
@@ -49,6 +55,10 @@ pub const INTENT_MEDIA_OPEN: &str = "intent.media.open";
 pub const INTENT_MEDIA_CLOSE: &str = "intent.media.close";
 /// `intent.media.snapshot`: a person asks for a still picture.
 pub const INTENT_MEDIA_SNAPSHOT: &str = "intent.media.snapshot";
+/// `intent.listen`: listen for the answer to what the core just said aloud.
+pub const INTENT_LISTEN: &str = "intent.listen";
+/// `intent.sleep`: back to sleep, only silence goes out.
+pub const INTENT_SLEEP: &str = "intent.sleep";
 
 /// At most this many characters typed in one `input.text`.
 pub const MAX_INPUT_TEXT: usize = 4_000;
@@ -58,6 +68,8 @@ pub const MAX_INTENT_TEXT: usize = 16_000;
 pub const MAX_SESSION_ID: usize = 64;
 /// The longest a media session may last, in seconds.
 pub const MAX_MEDIA_S: u32 = 3_600;
+/// At most this many characters in a wake word.
+pub const MAX_WAKE_WORD: usize = 64;
 /// At most this many characters of base64 in a `media.snapshot`: about 3 MB of JPEG.
 pub const MAX_SNAPSHOT: usize = 4_000_000;
 
@@ -115,6 +127,29 @@ pub fn person_detected(count: u32, confidence: f64) -> Result<Value, ProtocolErr
 /// `observation.speech.activity {active}`.
 pub fn speech_activity(active: bool) -> Value {
     envelope(SPEECH_ACTIVITY, json!({ "active": active }))
+}
+
+/// `observation.wake {by}`: the device woke (W2, W3, W5). `word` (1 to 64 characters) and its
+/// `score` (0 to 1) go with [`WakeBy::Word`], and only with it.
+pub fn wake(by: WakeBy, word: Option<(&str, f64)>) -> Result<Value, ProtocolError> {
+    match (by, word) {
+        (WakeBy::Word, Some((word, score))) => {
+            let length = word.chars().count();
+            if !(1..=MAX_WAKE_WORD).contains(&length) {
+                return Err(ProtocolError::new(format!(
+                    "a wake word has 1 to {MAX_WAKE_WORD} characters, not {length}"
+                )));
+            }
+            Ok(envelope(WAKE, json!({ "by": by.as_str(), "word": word, "score": unit(score)? })))
+        }
+        (WakeBy::Manual | WakeBy::Listen, None) => Ok(envelope(WAKE, json!({ "by": by.as_str() }))),
+        _ => Err(ProtocolError::new("observation.wake: a word and its score go with a wake by word, and only with it")),
+    }
+}
+
+/// `observation.wake.cancelled {}`: a person cut the device off while it was awake (W4).
+pub fn wake_cancelled() -> Value {
+    envelope(WAKE_CANCELLED, json!({}))
 }
 
 /// `update.status {state, version}`: `version` (1 to 64 characters) goes with every state but
@@ -201,6 +236,19 @@ pub enum Intent {
     },
     /// A media session opens or ends, or a still picture is asked for.
     Media(MediaIntent),
+    /// Listen for an answer, or go back to sleep.
+    Wake(WakeIntent),
+}
+
+/// What the core asks of the device's microphone (rules W4, W5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WakeIntent {
+    /// Listen for the answer to what the core just said aloud (`intent.listen`): taken only right
+    /// after its voice played (W5).
+    Listen,
+    /// Back to sleep (`intent.sleep`), whatever the reason: one a newer core added is `None` and
+    /// still puts it to sleep.
+    Sleep(Option<SleepReason>),
 }
 
 /// What a person asks of the device's camera, microphone and speaker, through the core.
@@ -345,6 +393,15 @@ pub fn decode(data: Value) -> Result<Received, ProtocolError> {
             let _: EmptyPayload = payload_of(&message_type, payload)?;
             Message::Intent(Intent::Media(MediaIntent::Snapshot))
         }
+        INTENT_LISTEN => {
+            let _: EmptyPayload = payload_of(&message_type, payload)?;
+            Message::Intent(Intent::Wake(WakeIntent::Listen))
+        }
+        INTENT_SLEEP => {
+            let p: SleepPayload = payload_of(&message_type, payload)?;
+            let reason = serde_json::from_value(p.reason).ok();
+            Message::Intent(Intent::Wake(WakeIntent::Sleep(reason)))
+        }
         _ => Message::Unknown(message_type),
     };
     Ok(Received { id, at, message })
@@ -378,6 +435,13 @@ struct TextPayload {
 #[serde(deny_unknown_fields)]
 struct UpdatePayload {
     version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SleepPayload {
+    /// Any value: a reason a newer core added still puts the device to sleep.
+    reason: Value,
 }
 
 #[derive(Deserialize)]
@@ -490,6 +554,19 @@ mod tests {
             Message::Intent(Intent::Media(MediaIntent::Snapshot))
         );
         assert_eq!(
+            nestor(&message(INTENT_LISTEN, json!({}))).message,
+            Message::Intent(Intent::Wake(WakeIntent::Listen))
+        );
+        assert_eq!(
+            nestor(&message(INTENT_SLEEP, json!({"reason": "no_speech"}))).message,
+            Message::Intent(Intent::Wake(WakeIntent::Sleep(Some(SleepReason::NoSpeech))))
+        );
+        assert_eq!(
+            nestor(&message(INTENT_SLEEP, json!({"reason": "bedtime"}))).message,
+            Message::Intent(Intent::Wake(WakeIntent::Sleep(None))),
+            "a reason from a newer core still puts it to sleep"
+        );
+        assert_eq!(
             nestor(&message(INTENT_TEXT, json!({"text": "Il fait 21 °C."}))).message,
             Message::Intent(Intent::Text { text: "Il fait 21 °C.".into(), last: true }),
             "an unprompted message is the last of its turn"
@@ -536,6 +613,9 @@ mod tests {
             message(INTENT_MEDIA_OPEN, json!({"session": "s", "video": true, "audio": false, "max_s": 60, "url": "x"})),
             message(INTENT_MEDIA_CLOSE, json!({})),
             message(INTENT_MEDIA_SNAPSHOT, json!({"size": 1})),
+            message(INTENT_LISTEN, json!({"seconds": 5})),
+            message(INTENT_SLEEP, json!({})),
+            message(INTENT_SLEEP, json!({"reason": "answered", "extra": 1})),
             json!({"type": "intent.beat", "id": "m", "at": "2026-10-30T12:00:00Z"}).to_string(),
             json!({"type": "intent.beat", "id": "m", "at": "2026-10-30T12:00:00Z", "payload": {}, "x": 1}).to_string(),
             json!({"type": "intent.beat", "id": "", "at": "2026-10-30T12:00:00Z", "payload": {}}).to_string(),
@@ -567,6 +647,17 @@ mod tests {
         assert!(person_detected(1, f64::NAN).is_err());
         assert_eq!(person_detected(2, 0.5).unwrap()["payload"], json!({"count": 2, "confidence": 0.5}));
         assert_eq!(speech_activity(true)["payload"], json!({"active": true}));
+        assert_eq!(
+            wake(WakeBy::Word, Some(("hey jarvis", 0.9)))?["payload"],
+            json!({"by": "word", "word": "hey jarvis", "score": 0.9})
+        );
+        assert_eq!(wake(WakeBy::Listen, None)?["payload"], json!({"by": "listen"}));
+        assert!(wake(WakeBy::Word, None).is_err(), "a word wake says its word");
+        assert!(wake(WakeBy::Manual, Some(("hey jarvis", 0.9))).is_err(), "and only it");
+        assert!(wake(WakeBy::Word, Some(("", 0.9))).is_err());
+        assert!(wake(WakeBy::Word, Some((&"é".repeat(65), 0.9))).is_err());
+        assert!(wake(WakeBy::Word, Some(("hey jarvis", 1.2))).is_err());
+        assert_eq!(wake_cancelled()["payload"], json!({}));
         assert_eq!(input_text("Allume le salon")?["payload"], json!({"text": "Allume le salon"}));
         assert!(input_text("").is_err());
         assert!(input_text(&"é".repeat(4_000)).is_ok(), "characters, not bytes");

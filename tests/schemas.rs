@@ -15,11 +15,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use jsonschema::{Registry, Validator};
-use nestor_satellite::protocol::{IDENTIFY, PERSON_DETECTION, SPEECH_ACTIVITY};
+use nestor_satellite::protocol::{IDENTIFY, PERSON_DETECTION};
 use nestor_satellite::wire;
 use nestor_satellite::{
     Behavior, Capability, Device, Enrollment, EnrollmentMethod, Expression, Language, Manifest, PairingMethod,
-    Satellite, TokenStore,
+    Satellite, SleepReason, TokenStore, WakeBy,
 };
 use serde_json::{Value, json};
 
@@ -64,6 +64,10 @@ fn the_sdk_knows_every_value_the_core_may_send() {
     let expressions: Vec<String> = Expression::ALL.iter().map(|e| e.as_str().to_owned()).collect();
     assert_eq!(behaviors, enum_of("intent.behavior.json", "behavior"));
     assert_eq!(expressions, enum_of("intent.expression.json", "expression"));
+    let reasons: Vec<String> = SleepReason::ALL.iter().map(|r| r.as_str().to_owned()).collect();
+    assert_eq!(reasons, enum_of("intent.sleep.json", "reason"));
+    let woken_by: Vec<String> = WakeBy::ALL.iter().map(|b| b.as_str().to_owned()).collect();
+    assert_eq!(woken_by, enum_of("observation.wake.json", "by"), "and the SDK sends each");
     let to_satellite: Vec<&str> = schemas
         .values()
         .filter(|s| s["x-direction"] == "to_satellite")
@@ -76,9 +80,11 @@ fn the_sdk_knows_every_value_the_core_may_send() {
             wire::INTENT_BEHAVIOR,
             wire::INTENT_EXPRESSION,
             wire::INTENT_IDENTIFY,
+            wire::INTENT_LISTEN,
             wire::INTENT_MEDIA_CLOSE,
             wire::INTENT_MEDIA_OPEN,
             wire::INTENT_MEDIA_SNAPSHOT,
+            wire::INTENT_SLEEP,
             wire::INTENT_TEXT,
             wire::INTENT_UPDATE,
             wire::WELCOME
@@ -117,6 +123,10 @@ fn what_the_sdk_sends_follows_the_schemas() {
         wire::person_detected(2, 0.75).unwrap(),
         wire::person_detected(0, 1.0).unwrap(),
         wire::speech_activity(true),
+        wire::wake(WakeBy::Word, Some(("hey jarvis", 0.25))).unwrap(),
+        wire::wake(WakeBy::Manual, None).unwrap(),
+        wire::wake(WakeBy::Listen, None).unwrap(),
+        wire::wake_cancelled(),
         wire::update_status(wire::UpdateState::Current, None).unwrap(),
         wire::update_status(wire::UpdateState::Available, Some("0.6.0")).unwrap(),
         wire::update_status(wire::UpdateState::Installing, Some("0.6.0")).unwrap(),
@@ -153,6 +163,9 @@ fn from_core() -> Vec<Value> {
                "payload": {"session": "s-1", "video": true, "audio": true, "max_s": 3600}}),
         json!({"type": "intent.media.close", "id": "m-12", "at": at, "payload": {"session": "s-1"}}),
         json!({"type": "intent.media.snapshot", "id": "m-13", "at": at, "payload": {}}),
+        json!({"type": "intent.listen", "id": "m-14", "at": at, "payload": {}}),
+        json!({"type": "intent.sleep", "id": "m-15", "at": at, "payload": {"reason": "answered"}}),
+        json!({"type": "intent.sleep", "id": "m-16", "at": at, "payload": {"reason": "no_speech"}}),
     ]
 }
 
@@ -310,7 +323,7 @@ async fn what_the_sdk_sends_on_its_link_follows_the_schemas() {
     let (_dir, tokens) = support::tokens();
     tokens.save(&url, "enceinte-salon", "nst1_p0").unwrap();
     let device = Device::new("enceinte-salon", "raspberry-pi-4", "salon").unwrap();
-    let manifest = Manifest::new(device, [IDENTIFY, PERSON_DETECTION, SPEECH_ACTIVITY]).unwrap();
+    let manifest = Manifest::new(device, [IDENTIFY, PERSON_DETECTION]).unwrap();
     let satellite = Satellite::builder(&url, manifest, tokens)
         .language(Language::En)
         .text_display(|_: &str, _: bool| {})
@@ -322,8 +335,7 @@ async fn what_the_sdk_sends_on_its_link_follows_the_schemas() {
         support::wait_for(|| observer.is_connected()).await;
         observer.input_text("Bonsoir").unwrap();
         observer.person_detected(1, 0.9).unwrap();
-        observer.speech_activity(false).unwrap();
-        support::wait_for(|| core.received().len() == 5).await;
+        support::wait_for(|| core.received().len() == 4).await;
     };
     tokio::time::timeout(Duration::from_secs(10), satellite.run_until(talking)).await.unwrap().unwrap();
 
@@ -331,10 +343,7 @@ async fn what_the_sdk_sends_on_its_link_follows_the_schemas() {
     let mut types: Vec<&str> = sent.iter().map(|m| m["type"].as_str().unwrap()).collect();
     assert_eq!(types[0], "hello");
     types.sort_unstable();
-    assert_eq!(
-        types,
-        ["ack", "ack", "hello", "input.text", "observation.person.detected", "observation.speech.activity"]
-    );
+    assert_eq!(types, ["ack", "ack", "hello", "input.text", "observation.person.detected"]);
     for message in &sent {
         let name = format!("{}.json", message["type"].as_str().unwrap());
         assert_eq!(

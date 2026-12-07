@@ -54,7 +54,7 @@ fn conformance(options: &[&str]) -> Option<String> {
 
 #[test]
 fn the_binary_passes_the_servers_conformance_suite_as_a_speaker() {
-    let Some(report) = conformance(&["--null-audio"]) else {
+    let Some(report) = conformance(&["--test-audio"]) else {
         return;
     };
     for check in [
@@ -72,7 +72,7 @@ fn the_binary_passes_the_servers_conformance_suite_as_a_speaker() {
 
 #[test]
 fn the_binary_passes_the_servers_conformance_suite_as_a_camera_that_takes_calls() {
-    let Some(report) = conformance(&["--null-audio", "--camera", "test-pattern"]) else {
+    let Some(report) = conformance(&["--test-audio", "--camera", "test-pattern"]) else {
         return;
     };
     for check in [

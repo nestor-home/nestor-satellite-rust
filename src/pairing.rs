@@ -32,7 +32,7 @@ use crate::codes::{Enrollment, EnrollmentCode};
 use crate::error::{Error, Result};
 use crate::i18n::{Language, SPOKEN_CODE, digits};
 use crate::protocol::{EnrollmentMethod, Manifest, PairingMethod};
-use crate::voice::SpokenCode;
+use crate::voice::RecordedVoice;
 
 /// One device's state for one core, in a JSON file: its token, and the enrollment codes the core
 /// refused (their SHA-256 only), so that a restarted device never sends them again.
@@ -267,7 +267,7 @@ pub(crate) struct Presenter {
     pub(crate) display: Option<Arc<dyn Display>>,
     pub(crate) voice: Option<Arc<dyn Voice>>,
     /// The device code said with the bundled clips, for a speaker without a voice of its own.
-    pub(crate) speech: Option<Arc<SpokenCode>>,
+    pub(crate) speech: Option<Arc<RecordedVoice>>,
     pub(crate) language: Language,
 }
 
@@ -281,7 +281,7 @@ impl Presenter {
         if let Some(voice) = &self.voice {
             voice.say(&self.language.say(SPOKEN_CODE, &[("digits", FluentValue::from(digits(code)))]));
         } else if let Some(speech) = &self.speech {
-            speech.say(code);
+            speech.say_code(code);
         }
         if self.display.is_none() && self.voice.is_none() && self.speech.is_none() {
             info!("{}", self.language.say("pairing-headless", &[]));
