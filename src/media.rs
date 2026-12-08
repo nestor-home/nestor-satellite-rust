@@ -14,8 +14,10 @@ use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 use webrtc::rtp_transceiver::RtpSender;
 
 use crate::audio::{AudioSink, AudioSource, FRAME, check_rate, frame_samples};
-use crate::body::Body;
 use crate::error::{Error, Result};
+
+/// Sees the core's audio as it is played (a heartbeat, the waking's clock of the core's voice).
+pub(crate) type Played = Arc<dyn Fn(&[i16]) + Send + Sync>;
 
 /// Encodes mono PCM of any chunk length into 20 ms Opus packets.
 pub(crate) struct Encoder {
@@ -68,7 +70,7 @@ impl Decoder {
 
 /// Sends the source to the core until it fails or the task is aborted.
 pub(crate) async fn send(
-    source: Arc<Mutex<Box<dyn AudioSource>>>,
+    mut source: impl AudioSource,
     track: Arc<TrackLocalStaticSample>,
     sender: Arc<dyn RtpSender>,
 ) -> Result<()> {
@@ -81,13 +83,12 @@ pub(crate) async fn send(
         .map(|codec| codec.payload_type)
         .ok_or(Error::Link("no audio codec negotiated"))?;
     let ssrc = *track.ssrcs().await.first().ok_or(Error::Link("the audio track has no SSRC"))?;
-    let mut source = source.lock().await;
     let rate = source.sample_rate();
     let mut encoder = Encoder::new(rate)?;
     let started = Instant::now();
     let mut sent: u64 = 0;
     loop {
-        // Paced by the samples sent: a microphone waits by itself, silence would not.
+        // Paced by the samples sent: what a source returns at once (asleep, silence) goes out in real time.
         let due = started + Duration::from_secs_f64(sent as f64 / f64::from(rate));
         tokio::time::sleep_until(due.into()).await;
         let pcm = source.read().await?;
@@ -101,11 +102,12 @@ pub(crate) async fn send(
     }
 }
 
-/// Plays the core's track into the sink until the track ends.
+/// Plays the core's track into the sink until the track ends; `played` sees each piece as it is
+/// played.
 pub(crate) async fn play(
     track: Arc<dyn TrackRemote>,
     sink: Arc<Mutex<Box<dyn AudioSink>>>,
-    body: Arc<dyn Body>,
+    played: Played,
 ) -> Result<()> {
     let mut sink = sink.lock().await;
     let mut decoder = Decoder::new(sink.sample_rate())?;
@@ -115,9 +117,11 @@ pub(crate) async fn play(
                 if packet.payload.is_empty() {
                     continue;
                 }
-                body.heartbeat();
                 match decoder.decode(&packet.payload) {
-                    Ok(pcm) => sink.write(pcm).await?,
+                    Ok(pcm) => {
+                        sink.write(pcm).await?;
+                        played(pcm);
+                    }
                     Err(error) => warn!(%error, "an undecodable audio packet from the core"),
                 }
             }

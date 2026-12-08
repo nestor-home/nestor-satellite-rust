@@ -56,6 +56,13 @@ pub enum Error {
     /// microphone for `audio.capture`, a text display for `text.display`…).
     #[error("{0} is declared but nothing carries it out")]
     NotProvided(String),
+    /// A wake word cannot be listened for (its model, its spelling).
+    #[cfg(feature = "wake")]
+    #[error(transparent)]
+    WakeWord(#[from] crate::detectors::WakeWordError),
+    /// A wake word or a voice activity detector was given without a microphone to listen to.
+    #[error("a wake word and a voice activity detector listen to a microphone: give a source")]
+    NoMicrophone,
     /// The core answered something unexpected.
     #[error("the core answered {status}: {detail}")]
     Core {

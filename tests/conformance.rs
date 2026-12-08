@@ -54,12 +54,15 @@ fn conformance(options: &[&str]) -> Option<String> {
 
 #[test]
 fn the_binary_passes_the_servers_conformance_suite_as_a_speaker() {
-    let Some(report) = conformance(&["--null-audio"]) else {
+    let Some(report) = conformance(&["--test-audio"]) else {
         return;
     };
     for check in [
         "PASS  receives the core's audio (A1, A2)",
-        "PASS  sends its microphone audio (A1, A2)",
+        "PASS  sends only silence before it is woken (W1)",
+        "PASS  ignores intent.listen when it has not just played the core's voice (W5)",
+        "PASS  confirms intent.listen right after the core's voice and sends its microphone audio (A1, W5)",
+        "PASS  sends only silence again once told to sleep (W4)",
         "PASS  offers no audio when audio is not allowed (A1)",
         "PASS  opens no media connection unless asked (M1)",
         "PASS  sends its microphone in a call (M1)",
@@ -72,7 +75,7 @@ fn the_binary_passes_the_servers_conformance_suite_as_a_speaker() {
 
 #[test]
 fn the_binary_passes_the_servers_conformance_suite_as_a_camera_that_takes_calls() {
-    let Some(report) = conformance(&["--null-audio", "--camera", "test-pattern"]) else {
+    let Some(report) = conformance(&["--test-audio", "--camera", "test-pattern"]) else {
         return;
     };
     for check in [

@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nestorhome.dev/schemas/satellite/1/observation.wake.json",
+  "title": "The device woke: its microphone goes to the core from the end of its word, at once, until `intent.sleep`",
+  "x-protocol": "nestor.satellite/1",
+  "x-direction": "to_core",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "observation.wake"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "by": {
+          "enum": [
+            "word",
+            "manual",
+            "listen"
+          ]
+        },
+        "word": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "score": {
+          "type": "number",
+          "minimum": 0.0,
+          "maximum": 1.0
+        }
+      },
+      "required": [
+        "by"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "by": {
+            "const": "word"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "word",
+          "score"
+        ]
+      },
+      "else": {
+        "properties": {
+          "word": false,
+          "score": false
+        }
+      }
+    }
+  },
+  "required": [
+    "type",
+    "id",
+    "at",
+    "payload"
+  ],
+  "additionalProperties": false
+}

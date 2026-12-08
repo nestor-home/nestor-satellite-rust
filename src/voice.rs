@@ -26,22 +26,27 @@ use webrtc::peer_connection::{
     RTCIceGatheringState, RTCIceServer, RTCPeerConnectionState, RTCSessionDescription, Registry,
     register_default_interceptors,
 };
-use webrtc::rtp_transceiver::RtpSender;
 
 use crate::audio::{AudioSink, AudioSource, Drain, SilenceSource};
 use crate::body::Body;
-use crate::client::Backoff;
+use crate::client::{Backoff, Given};
 use crate::error::{Error, Result};
 use crate::i18n::Language;
-use crate::media;
+use crate::media::{self, Played};
 use crate::pairing::success;
 use crate::sessions::{Hear, Means, MediaLink};
-pub(crate) use crate::speech::SpokenCode;
+pub(crate) use crate::speech::RecordedVoice;
+pub(crate) use crate::wake::{Gate, Hearing};
+use crate::wake::{VoiceActivity, WakeWord};
 
 /// What the driver gave to talk aloud and film with, before the satellite runs.
 pub(crate) struct VoiceSetup {
     /// The microphone: the satellite declares `audio.capture`.
     pub(crate) source: Option<Box<dyn AudioSource>>,
+    /// Listens for the device's word in the microphone.
+    pub(crate) word: Option<Box<dyn WakeWord>>,
+    /// Tells speech in the microphone: the satellite declares `audio.speech_activity`.
+    pub(crate) vad: Option<Box<dyn VoiceActivity>>,
     /// The speaker: the satellite declares `audio.playback`.
     pub(crate) sink: Option<Box<dyn AudioSink>>,
     /// The sink is a real speaker the device code can be said through.
@@ -57,6 +62,8 @@ impl Default for VoiceSetup {
     fn default() -> Self {
         Self {
             source: None,
+            word: None,
+            vad: None,
             sink: None,
             audible: false,
             #[cfg(feature = "video")]
@@ -68,13 +75,18 @@ impl Default for VoiceSetup {
 }
 
 impl VoiceSetup {
-    /// What it was given: a microphone, a speaker, a camera.
-    pub(crate) fn given(&self) -> (bool, bool, bool) {
+    /// What it was given: a microphone, a speaker, a camera, a voice activity detector.
+    pub(crate) fn given(&self) -> Given {
         #[cfg(feature = "video")]
         let camera = self.camera.is_some();
         #[cfg(not(feature = "video"))]
         let camera = false;
-        (self.source.is_some(), self.sink.is_some(), camera)
+        Given {
+            microphone: self.source.is_some(),
+            speaker: self.sink.is_some(),
+            camera,
+            speech_activity: self.vad.is_some(),
+        }
     }
 
     /// Whether the sink is a real speaker the device code can be said through.
@@ -82,31 +94,43 @@ impl VoiceSetup {
         self.audible
     }
 
-    /// Open the audio devices given, for the whole run; the camera opens only when a session or a
-    /// picture needs it.
-    pub(crate) async fn open(&mut self) -> Result<Audio> {
-        let mut source = self.source.take().unwrap_or_else(|| Box::new(SilenceSource::new()));
-        let mut sink = self.sink.take().unwrap_or_else(|| Box::new(Drain));
-        source.start().await?;
-        if let Err(error) = sink.start().await {
-            source.close().await;
-            return Err(error.into());
+    /// A wake word or a voice activity detector listens to a microphone: refused without one.
+    pub(crate) fn check(&self) -> Result<()> {
+        if (self.word.is_some() || self.vad.is_some()) && self.source.is_none() {
+            return Err(Error::NoMicrophone);
         }
-        Ok(Audio {
-            source: Arc::new(Mutex::new(source)),
-            sink: Arc::new(Mutex::new(sink)),
+        Ok(())
+    }
+
+    /// Open the speaker for the whole run, its bundled voice in `language`; the microphone and what
+    /// listens to it come back to be heard through a [`Gate`] (none yet in the `Audio`). The camera
+    /// opens only when a session or a picture needs it.
+    pub(crate) async fn open(&mut self, language: Language) -> Result<(Audio, Option<Hearing>)> {
+        let mut sink = self.sink.take().unwrap_or_else(|| Box::new(Drain));
+        sink.start().await?;
+        let sink = Arc::new(Mutex::new(sink));
+        let voice = self.audible.then(|| Arc::new(RecordedVoice::new(sink.clone(), language)));
+        let hearing = self.source.take().map(|source| Hearing { source, word: self.word.take(), vad: self.vad.take() });
+        let audio = Audio {
+            gate: None,
+            voice,
+            sink,
             #[cfg(feature = "video")]
             camera: self.camera.take().map(|camera| Arc::new(crate::video::CameraFeed::new(camera))),
             ice_servers: self.ice_servers.clone(),
             gathering_timeout: self.gathering_timeout,
-        })
+        };
+        Ok((audio, hearing))
     }
 }
 
 /// The audio devices, open while the satellite runs, and the camera.
 #[derive(Clone)]
 pub(crate) struct Audio {
-    pub(crate) source: Arc<Mutex<Box<dyn AudioSource>>>,
+    /// The microphone, between the device and the core (heard by [`Gate::run`]).
+    pub(crate) gate: Option<Arc<Gate>>,
+    /// The bundled voice, through a real speaker.
+    voice: Option<Arc<RecordedVoice>>,
     pub(crate) sink: Arc<Mutex<Box<dyn AudioSink>>>,
     #[cfg(feature = "video")]
     pub(crate) camera: Option<Arc<crate::video::CameraFeed>>,
@@ -115,9 +139,9 @@ pub(crate) struct Audio {
 }
 
 impl Audio {
-    /// The device code, said through the sink with the bundled clips.
-    pub(crate) fn spoken_code(&self, language: Language) -> Option<Arc<SpokenCode>> {
-        Some(Arc::new(SpokenCode::new(self.sink.clone(), language)))
+    /// The bundled voice, through a real speaker: the device code and a few sentences.
+    pub(crate) fn recorded(&self) -> Option<Arc<RecordedVoice>> {
+        self.voice.clone()
     }
 
     /// The voice of `link` with the assistant, sending the `microphone` or silence; a refused token
@@ -151,9 +175,11 @@ impl Audio {
         crate::session::means(self, link, films, calls)
     }
 
-    /// Release the devices.
+    /// Release the speaker and the camera (the microphone closes when [`Gate::run`] ends).
     pub(crate) async fn close(&self) {
-        self.source.lock().await.close().await;
+        if let Some(voice) = &self.voice {
+            voice.hush().await;
+        }
         self.sink.lock().await.close().await;
         #[cfg(feature = "video")]
         if let Some(camera) = &self.camera {
@@ -233,17 +259,24 @@ impl Call {
         peer.set_remote_description(RTCSessionDescription::answer(answer.sdp)?).await?;
 
         let mut state = signals.state.clone();
-        let source = self.audio.source.clone();
-        let microphone = self.microphone;
+        let gate = self.audio.gate.clone().filter(|_| self.microphone);
         tasks.spawn(async move {
             // Media flows once DTLS is up: earlier packets could not be encrypted.
             if state.wait_for(|s| *s == RTCPeerConnectionState::Connected).await.is_err() {
                 return;
             }
-            if microphone {
-                log_end("microphone", media::send(source, track, sender)).await;
-            } else {
-                log_end("silence", send_silence(track, sender)).await;
+            match gate {
+                // Read while the connection lives: it ends asleep (W4).
+                Some(gate) => log_end("microphone", media::send(gate.reader(), track, sender)).await,
+                None => log_end("silence", media::send(SilenceSource::new(), track, sender)).await,
+            }
+        });
+        let body = self.body.clone();
+        let gate = self.audio.gate.clone();
+        let played: Played = Arc::new(move |pcm: &[i16]| {
+            body.heartbeat();
+            if let Some(gate) = &gate {
+                gate.played(pcm);
             }
         });
 
@@ -251,7 +284,7 @@ impl Call {
         loop {
             tokio::select! {
                 Some(track) = signals.tracks.recv() => {
-                    tasks.spawn(log_end("speaker", media::play(track, self.audio.sink.clone(), self.body.clone())));
+                    tasks.spawn(log_end("speaker", media::play(track, self.audio.sink.clone(), played.clone())));
                 }
                 changed = signals.state.changed() => {
                     let state = *signals.state.borrow();
@@ -380,12 +413,6 @@ impl PeerConnectionEventHandler for Events {
     async fn on_track(&self, track: Arc<dyn TrackRemote>) {
         let _ = self.tracks.send(track);
     }
-}
-
-/// A device without a microphone still sends a silent stream.
-async fn send_silence(track: Arc<TrackLocalStaticSample>, sender: Arc<dyn RtpSender>) -> Result<()> {
-    let source: Box<dyn AudioSource> = Box::new(SilenceSource::new());
-    media::send(Arc::new(Mutex::new(source)), track, sender).await
 }
 
 pub(crate) async fn log_end(what: &'static str, work: impl Future<Output = Result<()>>) {

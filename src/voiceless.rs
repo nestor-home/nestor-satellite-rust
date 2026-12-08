@@ -5,8 +5,10 @@ use std::sync::Arc;
 
 use tokio::sync::mpsc;
 
+use crate::client::{Backoff, Given, Outlet};
 use crate::error::Result;
 use crate::i18n::Language;
+use crate::protocol::Waking;
 use crate::sessions::{Hear, Means, MediaLink};
 
 /// Nothing to talk aloud with.
@@ -15,8 +17,13 @@ pub(crate) struct VoiceSetup {}
 
 impl VoiceSetup {
     /// No microphone, no speaker, no camera.
-    pub(crate) fn given(&self) -> (bool, bool, bool) {
-        (false, false, false)
+    pub(crate) fn given(&self) -> Given {
+        Given::default()
+    }
+
+    /// Nothing listens to a microphone.
+    pub(crate) fn check(&self) -> Result<()> {
+        Ok(())
     }
 
     /// No speaker to say the device code through.
@@ -24,16 +31,19 @@ impl VoiceSetup {
         false
     }
 
-    pub(crate) async fn open(&mut self) -> Result<Audio> {
-        Ok(Audio)
+    pub(crate) async fn open(&mut self, _language: Language) -> Result<(Audio, Option<Hearing>)> {
+        Ok((Audio { gate: None }, None))
     }
 }
 
 /// No audio device is open.
-pub(crate) struct Audio;
+pub(crate) struct Audio {
+    /// No microphone.
+    pub(crate) gate: Option<Arc<Gate>>,
+}
 
 impl Audio {
-    pub(crate) fn spoken_code(&self, _language: Language) -> Option<Arc<SpokenCode>> {
+    pub(crate) fn recorded(&self) -> Option<Arc<RecordedVoice>> {
         None
     }
 
@@ -56,14 +66,58 @@ impl Audio {
 }
 
 /// The device code is never said with the bundled voice: no value of this type exists.
-pub(crate) enum SpokenCode {}
+pub(crate) enum RecordedVoice {}
 
-impl SpokenCode {
-    pub(crate) fn say(&self, _code: &str) {
+impl RecordedVoice {
+    pub(crate) fn say_code(&self, _code: &str) {
         match *self {}
     }
 
-    pub(crate) async fn hush(&self) {
+    pub(crate) fn say(&self, _sentence: &str) {
+        match *self {}
+    }
+
+    pub(crate) fn speaking(&self) -> bool {
+        match *self {}
+    }
+
+    pub(crate) async fn hush_code(&self) {
+        match *self {}
+    }
+}
+
+/// No microphone to hear: no value of this type exists.
+pub(crate) enum Hearing {}
+
+/// No microphone to wake: no value of this type exists.
+pub(crate) enum Gate {}
+
+impl Gate {
+    pub(crate) fn new(hearing: &Hearing, _outlet: Arc<dyn Outlet>, _language: Language) -> Arc<Self> {
+        match *hearing {}
+    }
+
+    pub(crate) async fn run(self: &Arc<Self>, _hearing: Hearing, _backoff: Backoff) -> Result<()> {
+        match **self {}
+    }
+
+    pub(crate) fn stop(&self) {
+        match *self {}
+    }
+
+    pub(crate) fn waking(&self) -> Waking {
+        match *self {}
+    }
+
+    pub(crate) fn wake(&self) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn cancel(&self) -> bool {
+        match *self {}
+    }
+
+    pub(crate) fn handle(&self, _intent: crate::wire::WakeIntent) {
         match *self {}
     }
 }

@@ -5,7 +5,7 @@
 //! (a task or thread of the driver's own). Physical safety — limits, watchdogs — lives in the
 //! driver and never depends on the link being up.
 
-use crate::protocol::{Behavior, Expression};
+use crate::protocol::{Behavior, Expression, Waking};
 
 /// The device's body, as the core drives it.
 pub trait Body: Send + Sync + 'static {
@@ -31,6 +31,10 @@ pub trait Body: Send + Sync + 'static {
 
     /// The link to the core came up (welcomed) or went down.
     fn connected(&self, _up: bool) {}
+
+    /// The microphone fell asleep (only silence goes to the core) or woke (it goes to the core: show
+    /// that it listens).
+    fn waking(&self, _state: Waking) {}
 }
 
 /// A body that does nothing: a speaker without lights or motors.

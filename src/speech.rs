@@ -1,11 +1,13 @@
-//! The device code said aloud by the SDK itself (`device_code.speech`), offline: short recorded
-//! clips played one after another through the speaker.
+//! What the SDK says aloud by itself, offline, from short recorded clips played through the speaker:
+//! the device code (`device_code.speech`), and a few sentences said whole (Nestor cannot be
+//! reached).
 //!
-//! The sentence is the catalogue's `pairing-code-spoken`. Formatted with a placeholder for the
+//! The code's sentence is the catalogue's `pairing-code-spoken`. Formatted with a placeholder for the
 //! digits, it splits into pieces of text and digit slots: each piece of text, and each digit, has a
 //! clip recorded once (`voice/`, a copy of nestor-satellite-python's, recorded by its
 //! `scripts/voice.py`), listed with the pauses in `voice/index.json`. The Python and TypeScript SDKs
-//! ship the same clips and read them the same way. A language without clips is said in English.
+//! ship the same clips and read them the same way. A language without clips is said in English. Each
+//! of the other sentences is said whole, from one clip.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,6 +22,8 @@ use tokio::time::Instant;
 use tracing::{error, warn};
 
 use crate::audio::{AudioSink, frame_samples};
+#[cfg(test)]
+use crate::i18n::CORE_UNREACHABLE;
 use crate::i18n::{Language, SPOKEN_CODE};
 
 /// Where the digits go, when the sentence is cut into clips.
@@ -72,6 +76,7 @@ const CLIPS: &[(&str, &[u8])] = embedded!(
     "en/9.wav",
     "en/pairing-code.wav",
     "en/i-repeat.wav",
+    "en/i-can-t-reach-nestor-right-now.wav",
     "fr/0.wav",
     "fr/1.wav",
     "fr/2.wav",
@@ -84,6 +89,7 @@ const CLIPS: &[(&str, &[u8])] = embedded!(
     "fr/9.wav",
     "fr/code-d-appairage.wav",
     "fr/je-repete.wav",
+    "fr/je-n-arrive-pas-a-joindre-nestor-pour-le-moment.wav",
 );
 
 const INDEX: &str = include_str!("../voice/index.json");
@@ -130,6 +136,12 @@ impl Index {
             steps.pop();
         }
         steps
+    }
+
+    /// What to play to say `sentence` (recorded whole) in `language` (English when it has no
+    /// clips): its one clip.
+    pub(crate) fn sentence(&self, language: Language, sentence: &str) -> Vec<Step> {
+        vec![Step::Clip(key(&self.voiced(language).say(sentence, &[])).to_owned())]
     }
 
     /// The clip of `text` in `language` (English when it has no clips), as recorded.
@@ -197,27 +209,59 @@ pub(crate) fn resample(pcm: &[i16], from: u32, to: u32) -> Vec<i16> {
         .collect()
 }
 
-/// Says a device code through the speaker, in real time, in the background. A new code replaces
-/// the one being said; [`stop`](Self::stop), [`hush`](Self::hush) or dropping it cuts it.
-pub(crate) struct SpokenCode {
+/// Says a device code or a sentence through the speaker, in real time, in the background. The next
+/// one replaces the one being said; [`stop`](Self::stop), [`hush`](Self::hush) or dropping it cuts
+/// it, [`hush_code`](Self::hush_code) only while it says a code. Made on the runtime, it can be
+/// asked from any thread.
+pub(crate) struct RecordedVoice {
     sink: Arc<Mutex<Box<dyn AudioSink>>>,
     language: Language,
+    runtime: tokio::runtime::Handle,
     /// Bumped by every new code and every stop: a task writes only while it is the current one.
     current: Arc<AtomicU64>,
+    /// The generation of the last code said (0: none).
+    code: AtomicU64,
     task: StdMutex<Option<JoinHandle<()>>>,
 }
 
-impl SpokenCode {
+impl RecordedVoice {
+    /// A voice for `sink`, made on a Tokio runtime (it plays there).
     pub(crate) fn new(sink: Arc<Mutex<Box<dyn AudioSink>>>, language: Language) -> Self {
-        Self { sink, language, current: Arc::new(AtomicU64::new(0)), task: StdMutex::new(None) }
+        let runtime = tokio::runtime::Handle::current();
+        Self {
+            sink,
+            language,
+            runtime,
+            current: Arc::new(AtomicU64::new(0)),
+            code: AtomicU64::new(0),
+            task: StdMutex::new(None),
+        }
     }
 
     /// Start saying `code` (cutting what was being said).
-    pub(crate) fn say(&self, code: &str) {
+    pub(crate) fn say_code(&self, code: &str) {
+        if let Some(index) = index() {
+            let generation = self.start(index, index.announcement(self.language, code));
+            self.code.store(generation, Ordering::SeqCst);
+        }
+    }
+
+    /// Start saying `sentence`, recorded whole (cutting what was being said).
+    pub(crate) fn say(&self, sentence: &str) {
+        if let Some(index) = index() {
+            self.start(index, index.sentence(self.language, sentence));
+        }
+    }
+
+    /// Whether something is being said.
+    pub(crate) fn speaking(&self) -> bool {
+        self.task.lock().ok().is_some_and(|task| task.as_ref().is_some_and(|task| !task.is_finished()))
+    }
+
+    /// Start saying `steps`: their generation.
+    fn start(&self, index: &'static Index, steps: Vec<Step>) -> u64 {
         let generation = self.stop();
-        let Some(index) = index() else { return };
-        let steps = index.announcement(self.language, code);
-        let task = tokio::spawn(play(
+        let task = self.runtime.spawn(play(
             index,
             self.language,
             steps,
@@ -227,6 +271,7 @@ impl SpokenCode {
         if let Ok(mut slot) = self.task.lock() {
             *slot = Some(task);
         }
+        generation
     }
 
     /// Cut what is being said: nothing more is written to the sink. The new generation.
@@ -243,9 +288,16 @@ impl SpokenCode {
         self.stop();
         drop(self.sink.lock().await);
     }
+
+    /// [`hush`](Self::hush) the code being said; a sentence said since goes on.
+    pub(crate) async fn hush_code(&self) {
+        if self.current.load(Ordering::SeqCst) == self.code.load(Ordering::SeqCst) {
+            self.hush().await;
+        }
+    }
 }
 
-impl Drop for SpokenCode {
+impl Drop for RecordedVoice {
     fn drop(&mut self) {
         self.stop();
     }
@@ -299,7 +351,7 @@ async fn play(
                 return;
             }
             if let Err(error) = sink.write(piece).await {
-                warn!(%error, "the device code could not be said");
+                warn!(%error, "a recorded clip could not be played");
                 return;
             }
             played += piece.len() as u64;
@@ -368,7 +420,8 @@ mod tests {
         let index = index().unwrap();
         for language in Language::ALL {
             assert_eq!(index.voiced(language), language, "{language:?} has clips");
-            for step in index.announcement(language, "0123456789") {
+            let sentences = index.sentence(language, CORE_UNREACHABLE);
+            for step in index.announcement(language, "0123456789").into_iter().chain(sentences) {
                 if let Step::Clip(text) = step {
                     let clip = index.clip(language, &text).unwrap_or_else(|| panic!("{language:?}: {text}"));
                     let (rate, pcm) = decode(clip).unwrap();
@@ -423,8 +476,8 @@ mod tests {
     async fn the_code_is_played_in_real_time_keeping_at_most_100_ms_ahead() {
         let recording = RecordingSink::new();
         let sink: Arc<Mutex<Box<dyn AudioSink>>> = Arc::new(Mutex::new(Box::new(recording.clone())));
-        let speech = SpokenCode::new(sink, Language::En);
-        speech.say("042917");
+        let speech = RecordedVoice::new(sink, Language::En);
+        speech.say_code("042917");
         tokio::time::sleep(Duration::from_secs(1)).await;
         let played = recording.played().len() as f64 / 48_000.0;
         assert!((1.0..=1.15).contains(&played), "{played} s played after 1 s");
@@ -434,13 +487,31 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn the_end_of_a_pairing_hushes_its_code_but_not_a_sentence_said_since() {
+        let recording = RecordingSink::new();
+        let sink: Arc<Mutex<Box<dyn AudioSink>>> = Arc::new(Mutex::new(Box::new(recording.clone())));
+        let speech = RecordedVoice::new(sink, Language::En);
+        speech.say_code("111111");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        speech.hush_code().await;
+        let hushed = recording.played().len();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(recording.played().len(), hushed, "the code is no longer said");
+        speech.say(CORE_UNREACHABLE);
+        speech.hush_code().await;
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let said = (recording.played().len() - hushed) as f64 / 48_000.0;
+        assert!(said > 1.0, "\"I can't reach Nestor right now\" said whole: {said} s");
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_new_code_cuts_the_one_being_said_and_a_stop_cuts_it_at_once() {
         let recording = RecordingSink::new();
         let sink: Arc<Mutex<Box<dyn AudioSink>>> = Arc::new(Mutex::new(Box::new(recording.clone())));
-        let speech = SpokenCode::new(sink, Language::En);
-        speech.say("111111");
+        let speech = RecordedVoice::new(sink, Language::En);
+        speech.say_code("111111");
         tokio::time::sleep(Duration::from_millis(500)).await;
-        speech.say("222222");
+        speech.say(CORE_UNREACHABLE);
         tokio::time::sleep(Duration::from_millis(500)).await;
         let cut = recording.played().len() as f64 / 48_000.0;
         assert!(cut <= 1.25, "one voice at a time: {cut} s played in 1 s");

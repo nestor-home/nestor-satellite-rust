@@ -119,7 +119,7 @@ mod calls {
         let (url, core) = core.serve().await;
         let (_dir, tokens) = tokens();
         let light = Light::default();
-        let satellite = builder(&url, &tokens).null_audio().media_indicator(light.indicator()).build().unwrap();
+        let satellite = builder(&url, &tokens).test_audio().media_indicator(light.indicator()).build().unwrap();
         let calling = async {
             wait_for(|| core.offers().len() >= 2).await; // the voice, retried: this core answers 503
             core.send(open("open-1", "call", false, true, 60));
@@ -147,7 +147,7 @@ mod calls {
         let (url, core) = FakeCore { media_hold: Duration::from_secs(30), ..core }.serve().await;
         let (_dir, tokens) = tokens();
         let light = Light::default();
-        let satellite = builder(&url, &tokens).null_audio().media_indicator(light.indicator()).build().unwrap();
+        let satellite = builder(&url, &tokens).test_audio().media_indicator(light.indicator()).build().unwrap();
         let refused = async {
             wait_for(|| acked(&core) == ["open-1"]).await;
             tokio::time::sleep(Duration::from_millis(300)).await;
@@ -164,7 +164,7 @@ mod calls {
             FakeCore { voice: Some(false), script, script_after: Duration::from_millis(300), ..Default::default() };
         let (url, core) = FakeCore { media_hold: Duration::from_secs(30), ..core }.serve().await;
         let (_dir, tokens) = tokens();
-        let satellite = builder(&url, &tokens).null_audio().build().unwrap();
+        let satellite = builder(&url, &tokens).test_audio().build().unwrap();
         satellite.run_until(wait_for(|| core.media_offers().len() == 1)).await.unwrap();
         assert!(core.offers().is_empty(), "no voice offered (A1): {:?}", core.offers());
         let welcomed = core.hellos.lock().unwrap()[0]["payload"]["manifest"]["capabilities"].clone();

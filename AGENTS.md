@@ -22,7 +22,9 @@ headers for the `audio` feature (`libasound2-dev pkg-config`).
 Features: none by default (pairing, the WebSocket link, intents, observations, text); `voice` adds
 WebRTC audio (`webrtc`, `rtc`, `opus`), the bundled voice and calls; `audio` adds cpal devices on top of
 `voice`; `video` adds the camera on top of `voice` (`vp8-encoder` and `jpeg-encoder`, pure Rust,
-`linuxvideo` on Linux); `cli` is the command, on top of `audio` and `video`. Nothing of `voice` may leak into the default build. Add dependencies with `cargo add`,
+`linuxvideo` on Linux); `wake` adds the detectors on top of `voice` (`sherpa-onnx`, whose build script
+downloads its prebuilt static library from GitHub, and `earshot`, pure Rust); `cli` is the command, on
+top of `audio`, `video` and `wake`. Nothing of `voice` may leak into the default build. Add dependencies with `cargo add`,
 pin them to a full version, and commit `Cargo.lock`.
 
 ## Layout
@@ -42,6 +44,9 @@ src/
 ├── text.rs       TextDisplay: where the assistant's words are shown (text.display)
 ├── update.rs     Updater: the driver's own software, reported and installed on request (device.update)
 ├── sessions.rs   MediaSessions: rules M1-M3, M5, M6 of media sessions (every build), VoiceHold, MediaIndicator
+├── wake.rs       Gate: rules W1-W6 of waking, between the microphone and the audio (feature `voice`);
+│                 WakeWord and VoiceActivity ports
+├── detectors.rs  KeywordWakeWord (sherpa-onnx) and EarshotVad (feature `wake`)
 ├── session.rs    the WebRTC connection of one session: VP8 video, a call both ways (feature `voice`)
 ├── camera.rs     Camera trait, Frame, TestPattern, V4l2Camera on Linux (feature `video`)
 ├── video.rs      CameraFeed (on only while used), VP8 and JPEG encoding (feature `video`)
@@ -50,7 +55,8 @@ src/
 │                 link and pairing)
 ├── audio.rs      AudioSource / AudioSink traits, SilenceSource / RecordingSink doubles (feature `voice`)
 ├── media.rs      Opus encode/decode, real-time pacing, WebRTC tracks (feature `voice`)
-├── speech.rs     the device code said through the sink with the bundled clips (voice/) (feature `voice`)
+├── speech.rs     RecordedVoice: the device code and a few sentences said with the bundled clips (voice/)
+│                 (feature `voice`)
 ├── devices.rs    Microphone / Speaker through cpal (feature `audio`)
 └── bin/nestor-satellite.rs   the CLI (feature `cli`): a speaker, or a text satellite in a terminal
 schemas/          JSON Schemas copied from the server (do not edit by hand)
@@ -95,15 +101,16 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    CC BY 4.0). Each piece of
    `pairing-code-spoken` between the digits has a clip: change that sentence only with new clips,
    then `cp -R ../nestor-satellite-python/src/nestor_satellite/voice/* voice/` and list new files in
-   `speech.rs`. It needs the `voice` feature, and is declared (`device_code.speech`) only for a
-   sink given (not `null_audio`) and no display nor driver `Voice`; it stops when pairing ends,
+   `speech.rs` (`core-unreachable-spoken` is said whole, from one clip). It needs the `voice` feature, and is declared (`device_code.speech`) only for a
+   sink given (not `test_audio`) and no display nor driver `Voice`; it stops when pairing ends,
    however it ends.
 10. **Refused enrollment codes outlive the process.** The `TokenStore` file keeps their SHA-256
    (`refused`), even when the token is forgotten; a code is never written or logged in clear.
 11. **No QR code.** This SDK films with a camera but reads no QR codes: `enrollment.qr` is not a
    `PairingMethod` here, so no path declares it.
 12. **Capabilities follow what is given.** `text.display` from a `TextDisplay`, `text.input` from
-   `text_input()`, `audio.capture` from a source, `audio.playback` from a sink, `device.update` from
+   `text_input()`, `audio.capture` from a source, `audio.playback` from a sink, `audio.speech_activity`
+   from a `vad`, `device.update` from
    an `Updater`, `video.capture` from a `Camera`, `media.indicator` from a `MediaIndicator`. A manifest declaring one of them without it is refused (`Error::NotProvided`).
 13. **The core never chooses what is installed.** An `Updater` asks the software's own source; the
    satellite installs only the newer version it found and reported, never one the core names, never
@@ -116,17 +123,28 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    nothing is sent, the voice hung up during a call and offered again after, a still picture as
    `media.snapshot` of the intent, no listening port (a test scans `src/`), a warning when a plain link is not allowed to film.
    The camera is on only while a session or a picture uses it.
+15. **Waking keeps W1 to W6 in the SDK** (`wake.rs`), whatever the driver does: asleep, only silence
+   goes out; awake from the word or `Observer::wake` until `intent.sleep` (any reason), `cancel()` or
+   the loss of the link or the audio; `intent.listen` only within 3 s of the core's voice, confirmed by
+   `observation.wake {by: listen}`. There is no continuous microphone, and no mute. The microphone is
+   read for the satellite's whole life by `Gate::run`, opened again with a growing delay when it
+   fails (cpal's `Microphone` fails its reads once unplugged), its detectors on a thread of their
+   own, never on the runtime's workers; the voice reads the gate, a call taps the whole microphone.
+   Woken with nobody to wake for, the link decides what to say (`Outlet::unreachable`). Engines of the `wake` feature
+   have permissive licences only.
 
 ## Conformance
 
 The server's black-box suite (`nestor satellites conformance`, in the published `nestor-home`
 package) runs a fake core and launches the binary once per scenario, three times over: as a
-robot-less speaker (`audio.capture` + `audio.playback` + `device.identify`, `--null-audio`), as a
+robot-less speaker (`audio.capture` + `audio.playback` + `device.identify`, `--test-audio`: a steady
+tone for a microphone, since the core expects sound once it asks the device to listen), as a
 camera that takes calls (the same with `--camera test-pattern`) and as a text satellite
 (`text.input` + `text.display` + `device.identify`, `--text-only`). `{url}` is the core,
 `{state}` a fresh folder for the token, and the enrollment code comes in `NESTOR_PAIRING_URI`. It
 checks pairing with a device code and with an enrollment code, refused codes, Retry-After,
-identify, the link and its hello, acks, text, audio both ways, no audio when not allowed,
+identify, the link and its hello, acks, text, audio both ways, no audio when not allowed, the wake
+cycle (silence asleep, `intent.listen` only after the core's voice, silence after `intent.sleep`),
 media sessions (none unasked, video and a call when asked, the end when told and at `max_s`, a still
 picture), reconnection and a refused token:
 
@@ -136,7 +154,7 @@ cargo test --all-features --test conformance -- --nocapture --test-threads=1
 cargo build --features cli
 uvx --from "nestor-home[voice,media]==$(cat .nestor-version)" nestor satellites conformance --deadline 15 -- \
   target/debug/nestor-satellite run --core {url} --room salon --id enceinte-salon --model conformance \
-  --token-file {state}/token.json --null-audio --verbose
+  --token-file {state}/token.json --test-audio --verbose
 ```
 
 The server's version is pinned in `.nestor-version`, the one place to bump it (deliberately, after
@@ -159,7 +177,7 @@ reading the server's changelog). Against a local checkout of the server, set
 ## Tests
 
 - Test behaviour, not implementation: one behaviour per test, named as a sentence.
-- Hardware is replaced by doubles (`SilenceSource`, `RecordingSink`, a display/voice/body that
+- Hardware is replaced by doubles (`SilenceSource`, `ToneSource`, `RecordingSink`, a display/voice/body that
   notes what it is asked); the core by an axum fake (`tests/client.rs`, `tests/schemas.rs`) or the
   server's own suite (`tests/conformance.rs`).
 - A real microphone, speaker, camera or Raspberry Pi is not exercised by the tests: say so when it

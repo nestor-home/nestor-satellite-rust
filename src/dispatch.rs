@@ -1,6 +1,6 @@
 //! What the satellite does with each message from the core: hand intents to the body or the text
-//! display and acknowledge them, hand updates and media sessions to the link, take note of the
-//! welcome.
+//! display and acknowledge them, hand updates, media sessions and the microphone's waking to the
+//! link, take note of the welcome.
 //!
 //! It knows nothing of the transport: a driver with a link of its own can reuse it.
 
@@ -10,7 +10,7 @@ use tracing::{debug, warn};
 
 use crate::body::Body;
 use crate::text::TextDisplay;
-use crate::wire::{self, Intent, MediaIntent, Message, Welcome};
+use crate::wire::{self, Intent, MediaIntent, Message, WakeIntent, Welcome};
 
 /// What the connection has to do after a message.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,6 +37,13 @@ pub enum Outcome {
         of: String,
         /// What is asked.
         media: MediaIntent,
+    },
+    /// Send this reply (the `ack`), and listen or go back to sleep as the rules of waking allow.
+    Wake {
+        /// The `ack`, as JSON text.
+        reply: String,
+        /// What is asked.
+        wake: WakeIntent,
     },
 }
 
@@ -81,6 +88,7 @@ impl Dispatcher {
             Message::Intent(Intent::Media(media)) => {
                 Outcome::Media { reply: wire::ack(&received.id).to_string(), of: received.id, media }
             }
+            Message::Intent(Intent::Wake(wake)) => Outcome::Wake { reply: wire::ack(&received.id).to_string(), wake },
             Message::Intent(intent) => {
                 match intent {
                     Intent::Behavior(behavior) => self.body.behavior(behavior),
@@ -91,7 +99,7 @@ impl Dispatcher {
                         Some(display) => display.show_text(&text, last),
                         None => debug!("intent.text without a text display: not shown"),
                     },
-                    Intent::Update { .. } | Intent::Media(_) => {} // handled above: the link carries them out
+                    Intent::Update { .. } | Intent::Media(_) | Intent::Wake(_) => {} // handled above: the link carries them out
                 }
                 Outcome::Reply(wire::ack(&received.id).to_string())
             }
@@ -213,6 +221,21 @@ mod tests {
         assert_eq!((of.as_str(), media), ("intent-7", MediaIntent::Snapshot));
         assert_eq!(acked(Outcome::Reply(reply))["payload"], json!({"of": "intent-7"}));
         assert_eq!(body.calls(), ["heartbeat"]);
+    }
+
+    #[test]
+    fn listening_and_sleeping_are_acknowledged_and_handed_to_the_link_not_the_body() {
+        let (body, dispatcher) = setup();
+        let Outcome::Wake { reply, wake } = dispatcher.handle(&message("intent.listen", json!({}))) else {
+            panic!("not handed to the link");
+        };
+        assert_eq!(wake, WakeIntent::Listen);
+        assert_eq!(acked(Outcome::Reply(reply))["payload"], json!({"of": "intent-7"}));
+        assert!(matches!(
+            dispatcher.handle(&message("intent.sleep", json!({"reason": "answered"}))),
+            Outcome::Wake { wake: WakeIntent::Sleep(Some(_)), .. }
+        ));
+        assert_eq!(body.calls(), ["heartbeat", "heartbeat"]);
     }
 
     #[test]

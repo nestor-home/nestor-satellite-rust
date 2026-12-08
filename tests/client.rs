@@ -415,7 +415,10 @@ mod voice {
     use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
-    use nestor_satellite::{AUDIO_CAPTURE, AUDIO_PLAYBACK, AudioError, AudioSource, RecordingSink, SilenceSource};
+    use nestor_satellite::{
+        AUDIO_CAPTURE, AUDIO_PLAYBACK, AudioError, AudioSource, RecordingSink, SPEECH_ACTIVITY, SilenceSource,
+        ToneSource, VoiceActivity, Waking,
+    };
 
     use super::*;
 
@@ -423,6 +426,7 @@ mod voice {
     async fn a_speaker_without_a_screen_says_its_code_with_the_bundled_voice_and_stops_once_paired() {
         let (url, core) = FakeCore { pending: 20, ..Default::default() }.serve().await;
         let (_dir, tokens) = tokens();
+        tokens.save("http://127.0.0.1:9", "enceinte-salon", "nst1_p0").unwrap();
         let speaker = RecordingSink::new();
         let satellite = builder(&url, &tokens).sink(speaker.clone()).build().unwrap();
         assert_eq!(
@@ -465,7 +469,7 @@ mod voice {
         assert_eq!(methods(no_speaker), json!(["enrollment.provisioning"]), "no sink: nothing to speak with");
         let with_screen = builder(url, &tokens).sink(RecordingSink::new()).display(Outputs::default()).build().unwrap();
         assert_eq!(methods(with_screen), json!(["device_code.display", "enrollment.provisioning"]));
-        let null = builder(url, &tokens).null_audio().build().unwrap();
+        let null = builder(url, &tokens).test_audio().build().unwrap();
         assert_eq!(methods(null), json!(["enrollment.provisioning"]), "no sound card: nobody would hear it");
     }
 
@@ -508,11 +512,15 @@ mod voice {
         assert!(outputs.noted().is_empty(), "no code without a core");
     }
 
-    struct BrokenMicrophone;
+    #[derive(Clone, Default)]
+    struct BrokenMicrophone {
+        tries: Arc<AtomicUsize>,
+    }
 
     #[async_trait]
     impl AudioSource for BrokenMicrophone {
         async fn start(&mut self) -> Result<(), AudioError> {
+            self.tries.fetch_add(1, Ordering::SeqCst);
             Err(AudioError("no input device".into()))
         }
 
@@ -522,10 +530,12 @@ mod voice {
     }
 
     #[tokio::test]
-    async fn a_microphone_that_cannot_open_fails_clearly() {
+    async fn a_microphone_that_cannot_open_is_tried_again_while_the_satellite_runs_on() {
         let (_dir, tokens) = tokens();
-        let satellite = builder("http://127.0.0.1:9", &tokens).source(BrokenMicrophone).build().unwrap();
-        assert!(matches!(satellite.run().await, Err(Error::Audio(e)) if e.0 == "no input device"));
+        let microphone = BrokenMicrophone::default();
+        let satellite = builder("http://127.0.0.1:9", &tokens).source(microphone.clone()).build().unwrap();
+        satellite.run_until(tokio::time::sleep(Duration::from_millis(300))).await.unwrap();
+        assert!(microphone.tries.load(Ordering::SeqCst) >= 3, "tried again, the delay growing from 20 ms to 40 ms");
     }
 
     #[tokio::test]
@@ -533,7 +543,7 @@ mod voice {
         let (url, core) = FakeCore::default().serve().await;
         let (_dir, tokens) = tokens();
         tokens.save(&url, "enceinte-salon", "nst1_p0").unwrap();
-        let satellite = builder(&url, &tokens).null_audio().build().unwrap();
+        let satellite = builder(&url, &tokens).test_audio().build().unwrap();
         let declared = satellite.manifest().to_json()["capabilities"].clone();
         assert_eq!(declared, json!([{"name": "device.identify"}, {"name": AUDIO_CAPTURE}, {"name": AUDIO_PLAYBACK}]));
         satellite.run_until(wait_for(|| core.offers().len() >= 2)).await.unwrap();
@@ -546,7 +556,7 @@ mod voice {
         let (url, core) = FakeCore { audio_refused: true, ..Default::default() }.serve().await;
         let (_dir, tokens) = tokens();
         tokens.save(&url, "enceinte-salon", "nst1_p0").unwrap();
-        let satellite = builder(&url, &tokens).null_audio().build().unwrap();
+        let satellite = builder(&url, &tokens).test_audio().build().unwrap();
         satellite.run_until(wait_for(|| core.linked().len() >= 2)).await.unwrap();
         assert_eq!(core.offers()[0], "nst1_p0");
         assert_eq!(core.linked(), ["nst1_p0", "nst1_p1"], "paired again, then linked with the new token");
@@ -558,7 +568,7 @@ mod voice {
         let (url, core) = core.serve().await;
         let (_dir, tokens) = tokens();
         tokens.save(&url, "enceinte-salon", "nst1_p0").unwrap();
-        let satellite = builder(&url, &tokens).null_audio().build().unwrap();
+        let satellite = builder(&url, &tokens).test_audio().build().unwrap();
         let observer = satellite.observer();
         let linked = async {
             wait_for(|| observer.is_connected()).await;
@@ -575,5 +585,46 @@ mod voice {
         let manifest = Manifest::new(device, [AUDIO_CAPTURE]).unwrap();
         let built = Satellite::builder("http://127.0.0.1:9", manifest, tokens).build();
         assert!(matches!(built, Err(Error::NotProvided(c)) if c == AUDIO_CAPTURE));
+    }
+
+    #[tokio::test]
+    async fn woken_while_nestor_cannot_be_reached_it_says_so_aloud_and_stays_asleep() {
+        let (_dir, tokens) = tokens();
+        tokens.save("http://127.0.0.1:9", "enceinte-salon", "nst1_p0").unwrap();
+        let speaker = RecordingSink::new();
+        let satellite =
+            builder("http://127.0.0.1:9", &tokens).source(ToneSource::new()).sink(speaker.clone()).build().unwrap();
+        let button = satellite.observer();
+        let pressed = async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(!button.wake().unwrap(), "no core to send the microphone to");
+            tokio::time::sleep(Duration::from_millis(1_500)).await;
+        };
+        satellite.run_until(pressed).await.unwrap();
+        assert_eq!(button.waking(), Waking::Asleep);
+        let said = speaker.played().len() as f64 / 48_000.0;
+        assert!(said > 1.0, "\"I can't reach Nestor right now\": {said} s said");
+    }
+
+    struct Quiet;
+
+    impl VoiceActivity for Quiet {
+        fn speech(&mut self, _pcm: &[i16], _sample_rate: u32) -> bool {
+            false
+        }
+    }
+
+    #[tokio::test]
+    async fn a_voice_activity_detector_listens_to_a_microphone_and_declares_speech_activity() {
+        let (_dir, tokens) = tokens();
+        let built = builder("http://127.0.0.1:9", &tokens).vad(Quiet).build();
+        assert!(matches!(built, Err(Error::NoMicrophone)));
+        let satellite = builder("http://127.0.0.1:9", &tokens).test_audio().vad(Quiet).build().unwrap();
+        let declared = satellite.manifest().to_json()["capabilities"].clone();
+        assert!(declared.as_array().unwrap().contains(&json!({"name": SPEECH_ACTIVITY})), "{declared}");
+        let device = Device::new("enceinte-salon", "raspberry-pi-4", "salon").unwrap();
+        let by_hand =
+            Satellite::builder("http://127.0.0.1:9", Manifest::new(device, [SPEECH_ACTIVITY]).unwrap(), tokens);
+        assert!(matches!(by_hand.build(), Err(Error::NotProvided(c)) if c == SPEECH_ACTIVITY));
     }
 }

@@ -17,7 +17,7 @@ use webrtc::media_stream::track_local::TrackLocal;
 use webrtc::peer_connection::{MediaEngine, PeerConnection, RTCPeerConnectionState, RTCSessionDescription};
 
 use crate::error::{Error, Result};
-use crate::media;
+use crate::media::{self, Played};
 use crate::pairing::success;
 use crate::sessions::{Connect, Means, MediaLink, Still, Stop};
 use crate::voice::{Answer, Audio, Events, Signals, gathered, local_track, log_end, opus_codec, peer};
@@ -103,12 +103,15 @@ impl Connection {
             return Err(Error::Link("no camera to film with"));
         }
         if opening.audio {
+            let gate = self.audio.gate.clone().ok_or(Error::Link("no microphone to call with"))?;
             let track = local_track(device, "microphone", RtpCodecKind::Audio, opus_codec())?;
             let sender = peer.add_track(track.clone() as Arc<dyn TrackLocal>).await?;
-            let (mut state, source) = (signals.state.clone(), self.audio.source.clone());
+            let mut state = signals.state.clone();
             tasks.spawn(async move {
                 if state.wait_for(|s| *s == RTCPeerConnectionState::Connected).await.is_ok() {
-                    log_end("microphone", media::send(source, track, sender)).await;
+                    // The call has the whole microphone from now on (nothing heard before it waits), the
+                    // voice asleep (M5).
+                    log_end("microphone", media::send(gate.tap(), track, sender)).await;
                 }
             });
         }
@@ -135,8 +138,9 @@ impl Connection {
             tokio::select! {
                 Some(track) = signals.tracks.recv() => {
                     if opening.audio {
-                        let (sink, body) = (self.audio.sink.clone(), self.link.body.clone());
-                        tasks.spawn(log_end("speaker", media::play(track, sink, body)));
+                        let body = self.link.body.clone();
+                        let played: Played = Arc::new(move |_: &[i16]| body.heartbeat());
+                        tasks.spawn(log_end("speaker", media::play(track, self.audio.sink.clone(), played)));
                     }
                 }
                 changed = signals.state.changed() => {
