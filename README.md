@@ -112,7 +112,8 @@ threshold = 0.45 - 0.4 * s  (0.45 to 0.05)
 ```
 
 At 0.5 they are sherpa-onnx's own defaults (1.0 and 0.25); each line carries both with 3 decimals,
-e.g. `▁NE S TOR :1.000 #0.250 @Nestor`. The default model is the English
+e.g. `▁NE S TOR :1.000 #0.250 @Nestor` (a label has no space: "hey Nestor" is `@hey_Nestor`). A wake
+says the household's word, whichever spelling was heard, with the threshold, 3 decimals, as its score. The default model is the English
 [`sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01`](https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01.tar.bz2)
 (Apache-2.0, 17,626,723 bytes), fetched once into the folder given and checked against its size and
 pinned SHA-256; `KeywordEngine::with_model` takes another model's folder instead.

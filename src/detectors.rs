@@ -67,7 +67,8 @@ impl KeywordTuning {
 /// folder.
 ///
 /// sherpa-onnx tells no probability, only that every piece of the word cleared its threshold: that
-/// threshold is the score sent with the wake, a lower bound.
+/// threshold, rounded to 3 decimals, is the score sent with the wake, a lower bound. Whichever
+/// spelling was heard, the wake says the household's word.
 pub struct KeywordWakeWord {
     spotter: KeywordSpotter,
     stream: OnlineStream,
@@ -102,7 +103,9 @@ impl KeywordWakeWord {
         let spotter = KeywordSpotter::create(&config)
             .ok_or_else(|| WakeWordError(format!("{}: not a keyword spotting model", folder.display())))?;
         let stream = spotter.create_stream();
-        Ok(Self { spotter, stream, word, threshold: tuning.threshold, samples: Vec::new() })
+        // The score of a wake: the threshold as written on the keyword lines, 3 decimals.
+        let threshold = (tuning.threshold * 1000.0).round() / 1000.0;
+        Ok(Self { spotter, stream, word, threshold, samples: Vec::new() })
     }
 }
 
@@ -377,13 +380,13 @@ mod tests {
         }
     }
 
-    /// How often `word` (with `variants`) is spotted in the bundled clip "I can't reach Nestor right
+    /// How often `word` (with `variants`, at `sensitivity`) is spotted in the bundled clip "I can't reach Nestor right
     /// now", followed by a second of silence, and what each spotting says.
-    async fn spotted(engine: &KeywordEngine, word: &str, variants: &[&str]) -> Vec<Detection> {
+    async fn spotted(engine: &KeywordEngine, word: &str, variants: &[&str], sensitivity: f64) -> Vec<Detection> {
         let spec = WakeWordSpec {
             word: word.into(),
             variants: variants.iter().map(|&variant| variant.to_owned()).collect(),
-            sensitivity: 0.5,
+            sensitivity,
             model: None,
         };
         let mut detector = engine.build(&spec).await.unwrap();
@@ -397,12 +400,14 @@ mod tests {
     async fn the_default_model_is_fetched_checked_and_spots_the_word_said_and_no_other() {
         // Kept between runs: fetched once per machine (17.6 MB from sherpa-onnx's releases).
         let engine = KeywordEngine::new(std::env::temp_dir().join("nestor-satellite-tests"));
-        let heard = spotted(&engine, "Nestor", &["Nester"]).await;
+        let heard = spotted(&engine, "Nestor", &["Nester"], 0.5).await;
         assert_eq!(heard.len(), 1, "{heard:?}");
         assert_eq!(heard[0].word, "Nestor");
-        assert!((heard[0].score - 0.25).abs() < 1e-9, "the threshold at 0.5");
-        assert!(spotted(&engine, "Jarvis", &[]).await.is_empty(), "a word not said");
-        assert_eq!(spotted(&engine, "Lucie", &["Nestor"]).await[0].word, "Lucie", "a variant said: the word told");
+        assert_eq!(heard[0].score, 0.25, "the threshold at 0.5");
+        let heard = spotted(&engine, "Nestor", &[], 0.7).await;
+        assert_eq!(heard[0].score, 0.17, "the threshold at 0.7, 3 decimals");
+        assert!(spotted(&engine, "Jarvis", &[], 0.5).await.is_empty(), "a word not said");
+        assert_eq!(spotted(&engine, "Lucie", &["Nestor"], 0.5).await[0].word, "Lucie", "a variant said: the word told");
     }
 
     #[test]
