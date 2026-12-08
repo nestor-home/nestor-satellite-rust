@@ -411,7 +411,7 @@ async fn a_manifest_declaring_text_without_what_carries_it_out_is_refused() {
 /// Talking aloud: audio offered once welcomed, when allowed; the device code said by the bundled voice.
 #[cfg(feature = "voice")]
 mod voice {
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
     use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
@@ -587,18 +587,34 @@ mod voice {
         assert!(matches!(built, Err(Error::NotProvided(c)) if c == AUDIO_CAPTURE));
     }
 
+    /// A tone that tells when it was first read: the microphone is open.
+    #[derive(Clone, Default)]
+    struct ReadTone {
+        tone: ToneSource,
+        read: Arc<AtomicBool>,
+    }
+
+    #[async_trait]
+    impl AudioSource for ReadTone {
+        async fn read(&mut self) -> Result<Vec<i16>, AudioError> {
+            self.read.store(true, Ordering::SeqCst);
+            self.tone.read().await
+        }
+    }
+
     #[tokio::test]
     async fn woken_while_nestor_cannot_be_reached_it_says_so_aloud_and_stays_asleep() {
         let (_dir, tokens) = tokens();
         tokens.save("http://127.0.0.1:9", "enceinte-salon", "nst1_p0").unwrap();
         let speaker = RecordingSink::new();
+        let microphone = ReadTone::default();
         let satellite =
-            builder("http://127.0.0.1:9", &tokens).source(ToneSource::new()).sink(speaker.clone()).build().unwrap();
+            builder("http://127.0.0.1:9", &tokens).source(microphone.clone()).sink(speaker.clone()).build().unwrap();
         let button = satellite.observer();
         let pressed = async {
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            wait_for(|| microphone.read.load(Ordering::SeqCst)).await;
             assert!(!button.wake().unwrap(), "no core to send the microphone to");
-            tokio::time::sleep(Duration::from_millis(1_500)).await;
+            wait_for(|| speaker.played().len() > 48_000).await;
         };
         satellite.run_until(pressed).await.unwrap();
         assert_eq!(button.waking(), Waking::Asleep);
