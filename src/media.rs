@@ -13,7 +13,7 @@ use webrtc::media_stream::track_local::static_sample::TrackLocalStaticSample;
 use webrtc::media_stream::track_remote::{TrackRemote, TrackRemoteEvent};
 use webrtc::rtp_transceiver::RtpSender;
 
-use crate::audio::{AudioSink, AudioSource, FRAME, check_rate, frame_samples};
+use crate::audio::{AudioSink, AudioSource, FRAME, Reframer, check_rate};
 use crate::error::{Error, Result};
 
 /// Sees the core's audio as it is played (a heartbeat, the waking's clock of the core's voice).
@@ -22,8 +22,7 @@ pub(crate) type Played = Arc<dyn Fn(&[i16]) + Send + Sync>;
 /// Encodes mono PCM of any chunk length into 20 ms Opus packets.
 pub(crate) struct Encoder {
     opus: opus::Encoder,
-    frame: usize,
-    pending: Vec<i16>,
+    frames: Reframer,
     out: Vec<u8>,
 }
 
@@ -31,17 +30,16 @@ impl Encoder {
     pub(crate) fn new(sample_rate: u32) -> Result<Self> {
         let rate = check_rate(sample_rate)?;
         let opus = opus::Encoder::new(rate, opus::Channels::Mono, opus::Application::Voip)?;
-        Ok(Self { opus, frame: frame_samples(rate), pending: Vec::new(), out: vec![0; 4000] })
+        Ok(Self { opus, frames: Reframer::new(rate), out: vec![0; 4000] })
     }
 
     /// The Opus packets completed by `pcm` (none while less than 20 ms is buffered).
-    pub(crate) fn push(&mut self, pcm: &[i16]) -> Result<Vec<Bytes>> {
-        self.pending.extend_from_slice(pcm);
+    pub(crate) fn push(&mut self, pcm: Vec<i16>) -> Result<Vec<Bytes>> {
+        self.frames.push(pcm);
         let mut packets = Vec::new();
-        while self.pending.len() >= self.frame {
-            let size = self.opus.encode(&self.pending[..self.frame], &mut self.out)?;
+        while let Some(frame) = self.frames.pop() {
+            let size = self.opus.encode(&frame, &mut self.out)?;
             packets.push(Bytes::copy_from_slice(&self.out[..size]));
-            self.pending.drain(..self.frame);
         }
         Ok(packets)
     }
@@ -68,12 +66,8 @@ impl Decoder {
     }
 }
 
-/// Sends the source to the core until it fails or the task is aborted.
-pub(crate) async fn send(
-    mut source: impl AudioSource,
-    track: Arc<TrackLocalStaticSample>,
-    sender: Arc<dyn RtpSender>,
-) -> Result<()> {
+/// What the samples of `track` are written with: its SSRC, and the payload type `sender` negotiated.
+pub(crate) async fn negotiated(track: &TrackLocalStaticSample, sender: &dyn RtpSender) -> Result<(u32, u8)> {
     let payload_type = sender
         .get_parameters()
         .await?
@@ -81,8 +75,18 @@ pub(crate) async fn send(
         .codecs
         .first()
         .map(|codec| codec.payload_type)
-        .ok_or(Error::Link("no audio codec negotiated"))?;
-    let ssrc = *track.ssrcs().await.first().ok_or(Error::Link("the audio track has no SSRC"))?;
+        .ok_or(Error::Link("no codec negotiated"))?;
+    let ssrc = *track.ssrcs().await.first().ok_or(Error::Link("the track has no SSRC"))?;
+    Ok((ssrc, payload_type))
+}
+
+/// Sends the source to the core until it fails or the task is aborted.
+pub(crate) async fn send(
+    mut source: impl AudioSource,
+    track: Arc<TrackLocalStaticSample>,
+    sender: Arc<dyn RtpSender>,
+) -> Result<()> {
+    let (ssrc, payload_type) = negotiated(&track, sender.as_ref()).await?;
     let rate = source.sample_rate();
     let mut encoder = Encoder::new(rate)?;
     let started = Instant::now();
@@ -92,13 +96,13 @@ pub(crate) async fn send(
         let due = started + Duration::from_secs_f64(sent as f64 / f64::from(rate));
         tokio::time::sleep_until(due.into()).await;
         let pcm = source.read().await?;
-        for packet in encoder.push(&pcm)? {
+        sent += pcm.len() as u64;
+        for packet in encoder.push(pcm)? {
             track
                 .sample_writer(ssrc, payload_type)
                 .write_sample(&Sample { data: packet, duration: FRAME, ..Sample::new(Instant::now()) })
                 .await?;
         }
-        sent += pcm.len() as u64;
     }
 }
 
@@ -140,15 +144,15 @@ mod tests {
     #[test]
     fn audio_is_cut_in_20_ms_opus_packets_whatever_the_chunks() {
         let mut encoder = Encoder::new(48_000).unwrap();
-        assert!(encoder.push(&[0; 500]).unwrap().is_empty());
-        assert_eq!(encoder.push(&[0; 1420]).unwrap().len(), 2);
+        assert!(encoder.push(vec![0; 500]).unwrap().is_empty());
+        assert_eq!(encoder.push(vec![0; 1420]).unwrap().len(), 2);
     }
 
     #[test]
     fn what_is_encoded_decodes_to_the_same_length() {
         let mut encoder = Encoder::new(16_000).unwrap();
         let tone: Vec<i16> = (0..320).map(|i| ((f64::from(i) * 0.3).sin() * 8000.0) as i16).collect();
-        let packet = encoder.push(&tone).unwrap().remove(0);
+        let packet = encoder.push(tone).unwrap().remove(0);
         let mut decoder = Decoder::new(16_000).unwrap();
         assert_eq!(decoder.decode(&packet).unwrap().len(), 320);
     }

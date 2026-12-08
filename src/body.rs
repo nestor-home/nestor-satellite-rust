@@ -2,7 +2,7 @@
 //! override what the device can do.
 //!
 //! Calls come from the network task and must return at once: keep the state, animate elsewhere
-//! (a task or thread of the driver's own). Physical safety — limits, watchdogs — lives in the
+//! (a task or thread of the driver's own). Physical safety (limits, watchdogs) lives in the
 //! driver and never depends on the link being up.
 
 use crate::protocol::{Behavior, Expression, Waking};

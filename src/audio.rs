@@ -191,6 +191,93 @@ impl Frames {
     }
 }
 
+/// Cuts mono audio of any chunk length into [`FRAME`]s.
+pub(crate) struct Reframer {
+    frame: usize,
+    pending: Vec<i16>,
+}
+
+impl Reframer {
+    /// Frames of 20 ms at `sample_rate`.
+    pub(crate) fn new(sample_rate: u32) -> Self {
+        Self { frame: frame_samples(sample_rate), pending: Vec::new() }
+    }
+
+    /// Add `pcm` after what is pending: moved, not copied, when nothing is.
+    pub(crate) fn push(&mut self, pcm: Vec<i16>) {
+        if self.pending.is_empty() {
+            self.pending = pcm;
+        } else {
+            self.pending.extend_from_slice(&pcm);
+        }
+    }
+
+    /// The oldest whole frame, if there is one.
+    pub(crate) fn pop(&mut self) -> Option<Vec<i16>> {
+        match self.pending.len().cmp(&self.frame) {
+            std::cmp::Ordering::Less => None,
+            std::cmp::Ordering::Equal => Some(std::mem::take(&mut self.pending)),
+            std::cmp::Ordering::Greater => Some(self.pending.drain(..self.frame).collect()),
+        }
+    }
+}
+
+impl Extend<i16> for Reframer {
+    fn extend<I: IntoIterator<Item = i16>>(&mut self, pcm: I) {
+        self.pending.extend(pcm);
+    }
+}
+
+/// A linear resampler for a mono stream cut in chunks of any length.
+pub(crate) struct Resampler {
+    step: f64,
+    position: f64,
+    previous: f32,
+    from: u32,
+    pub(crate) to: u32,
+}
+
+impl Resampler {
+    pub(crate) fn new(from: u32, to: u32) -> Self {
+        Self { step: f64::from(from) / f64::from(to), position: 1.0, previous: 0.0, from, to }
+    }
+
+    /// The resampler in `slot`, made again when its rates are not `from` and `to`.
+    pub(crate) fn kept(slot: &mut Option<Self>, from: u32, to: u32) -> &mut Self {
+        if slot.as_ref().is_none_or(|resampler| (resampler.from, resampler.to) != (from, to)) {
+            *slot = Some(Self::new(from, to));
+        }
+        slot.get_or_insert_with(|| Self::new(from, to))
+    }
+
+    /// 16-bit `pcm` resampled.
+    pub(crate) fn pcm(&mut self, pcm: &[i16]) -> Vec<i16> {
+        let samples: Vec<f32> = pcm.iter().map(|&sample| f32::from(sample) / 32_768.0).collect();
+        let mut out = Vec::new();
+        self.process(&samples, &mut out);
+        out.iter().map(|sample| (sample * 32_768.0).round().clamp(-32_768.0, 32_767.0) as i16).collect()
+    }
+
+    /// `input` resampled, added to `out`. Positions count from the previous chunk's last sample (0)
+    /// to this chunk's last (`len`).
+    pub(crate) fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        out.reserve((input.len() as f64 / self.step) as usize + 1);
+        let end = input.len() as f64;
+        while self.position <= end {
+            let index = self.position.floor() as usize;
+            let fraction = (self.position - index as f64) as f32;
+            let a = if index == 0 { self.previous } else { input[index - 1] };
+            let b = input.get(index).copied().unwrap_or(a);
+            out.push(a + (b - a) * fraction);
+            self.position += self.step;
+        }
+        self.position -= end;
+        if let Some(last) = input.last() {
+            self.previous = *last;
+        }
+    }
+}
+
 /// Add `item` to `queue`, dropping the oldest beyond `capacity`.
 pub(crate) fn bounded_push<T>(queue: &mut VecDeque<T>, item: T, capacity: usize) {
     queue.push_back(item);
@@ -296,6 +383,41 @@ mod tests {
             frames.next().await.unwrap();
         }
         assert_eq!(frames.next().await, Err(AudioError("unplugged".into())));
+    }
+
+    #[test]
+    fn audio_in_chunks_of_any_length_comes_out_in_whole_frames_in_order() {
+        let chunks = [160, 100, 160, 70, 400, 30, 40];
+        let sent: Vec<i16> = chunks.iter().flat_map(|&n| 0..n).collect();
+        let mut reframer = Reframer::new(8_000); // 160 samples a frame
+        let mut frames = Vec::new();
+        for n in chunks {
+            reframer.push((0..n).collect());
+            while let Some(frame) = reframer.pop() {
+                frames.push(frame);
+            }
+        }
+        assert!(frames.iter().all(|frame| frame.len() == 160));
+        assert_eq!(frames.len(), sent.len() / 160);
+        assert_eq!(frames.concat(), sent[..frames.len() * 160]);
+    }
+
+    #[test]
+    fn resampling_keeps_the_duration_across_chunks() {
+        let mut resampler = Resampler::new(44_100, 48_000);
+        let mut out = Vec::new();
+        (0..100).for_each(|_| resampler.process(&[0.5; 441], &mut out));
+        assert!((out.len() as i64 - 48_000).abs() <= 1, "{}", out.len());
+    }
+
+    #[test]
+    fn resampling_interpolates_between_samples_and_across_chunks() {
+        let mut up = Resampler::new(1, 2);
+        let mut out = Vec::new();
+        up.process(&[1.0, 3.0], &mut out);
+        assert_eq!(out, [1.0, 2.0, 3.0]);
+        up.process(&[5.0], &mut out);
+        assert_eq!(out, [1.0, 2.0, 3.0, 4.0, 5.0]);
     }
 
     #[test]

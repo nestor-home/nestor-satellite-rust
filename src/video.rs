@@ -151,18 +151,18 @@ const FPS: u32 = 30;
 pub(crate) struct Vp8 {
     encoder: Option<(Encoder, (u32, u32))>,
     keyed: Option<Instant>,
-    planes: [Vec<u8>; 3],
+    /// The image in I420, kept from one image to the next.
     i420: Vec<u8>,
 }
 
 impl Vp8 {
     pub(crate) fn new() -> Self {
-        Self { encoder: None, keyed: None, planes: Default::default(), i420: Vec::new() }
+        Self { encoder: None, keyed: None, i420: Vec::new() }
     }
 
     /// One image as a VP8 frame, from its frame tag (empty when rate control skips it).
     pub(crate) fn encode(&mut self, image: &Frame) -> Result<Vec<u8>> {
-        let (width, height) = i420(image, &mut self.planes);
+        let (width, height) = i420(image, &mut self.i420);
         if width == 0 || height == 0 {
             return Err(Error::Video("an image too small to encode".into()));
         }
@@ -177,8 +177,6 @@ impl Vp8 {
         };
         let now = Instant::now();
         let key = self.keyed.is_some_and(|keyed| now - keyed >= KEY_FRAMES);
-        self.i420.clear();
-        self.planes.iter().for_each(|plane| self.i420.extend_from_slice(plane));
         let picture =
             Picture::from_i420(&self.i420, size.0, size.1).ok_or(Error::Video("VP8: a short picture".into()))?;
         let Some(frame) = encoder.encode(&picture, key).map_err(vp8)? else { return Ok(Vec::new()) };
@@ -193,14 +191,13 @@ fn vp8(error: vp8_encoder::EncodeError) -> Error {
     Error::Video(format!("VP8: {error}"))
 }
 
-/// `image` in I420 (BT.601, limited range, as video decoders assume) into `planes`, cropped to even
-/// dimensions; those dimensions.
-fn i420(image: &Frame, planes: &mut [Vec<u8>; 3]) -> (usize, usize) {
+/// `image` in I420 (BT.601, limited range, as video decoders assume) into `out`, its three planes one
+/// after the other, cropped to even dimensions; those dimensions.
+fn i420(image: &Frame, out: &mut Vec<u8>) -> (usize, usize) {
     let (width, height) = (image.width() as usize & !1, image.height() as usize & !1);
-    let [y, u, v] = planes;
-    y.resize(width * height, 0);
-    u.resize(width * height / 4, 0);
-    v.resize(width * height / 4, 0);
+    out.resize(width * height * 3 / 2, 0);
+    let (y, chroma) = out.split_at_mut(width * height);
+    let (u, v) = chroma.split_at_mut(width * height / 4);
     let stride = image.width() as usize;
     let pixels = image.pixels();
     match image.format() {
@@ -301,9 +298,18 @@ mod tests {
         }
         let at: Vec<usize> = key_frames.iter().enumerate().filter(|(_, key)| **key).map(|(i, _)| i).collect();
         assert_eq!(at, [0, 20], "the first, then one every 2 s");
-        let odd = Frame::new(63, 47, PixelFormat::Rgb, vec![120; 63 * 47 * 3]).unwrap();
-        let resized = encoder.encode(&odd).unwrap();
+        let red = Frame::new(63, 47, PixelFormat::Rgb, [255, 0, 0].repeat(63 * 47)).unwrap();
+        let resized = encoder.encode(&red).unwrap();
         assert!(vp8_decoder::frame_info(&resized).unwrap().keyframe, "a new size starts with a key frame");
+        let mut decoder = vp8_decoder::Decoder::new();
+        let picture = decoder.decode(&resized).unwrap().unwrap();
+        let center = |plane: &[u8], stride: usize, rows: usize| i32::from(plane[rows / 2 * stride + stride / 4]);
+        let yuv = [
+            center(picture.y, picture.y_stride, 46),
+            center(picture.u, picture.uv_stride, 23),
+            center(picture.v, picture.uv_stride, 23),
+        ];
+        assert!(yuv.iter().zip([82, 90, 240]).all(|(got, red)| got.abs_diff(red) <= 4), "red in BT.601: {yuv:?}");
     }
 
     #[tokio::test]

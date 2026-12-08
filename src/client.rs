@@ -75,7 +75,7 @@ pub struct Satellite {
     refused: StdMutex<HashSet<EnrollmentCode>>,
     slot: Slot,
     poll: Duration,
-    backoff: (Duration, Duration),
+    backoff: Backoff,
     welcome_timeout: Duration,
     link_silence: Duration,
     shared: Arc<Shared>,
@@ -115,7 +115,7 @@ impl Satellite {
                 refused: StdMutex::new(HashSet::new()),
                 slot: Arc::new(StdMutex::new(None)),
                 poll: Duration::from_secs(1),
-                backoff: (Duration::from_millis(500), Duration::from_secs(30)),
+                backoff: Backoff::new(Duration::from_millis(500), Duration::from_secs(30)),
                 welcome_timeout: Duration::from_secs(10),
                 link_silence: LINK_SILENCE,
                 shared: Arc::new(Shared::default()),
@@ -194,7 +194,7 @@ impl Satellite {
         // The microphone is heard until the work stops it; it ends the run first only when it cannot.
         let hearing = async {
             match (&audio.gate, hearing) {
-                (Some(gate), Some(hearing)) => gate.run(hearing, Backoff::new(self.backoff.0, self.backoff.1)).await,
+                (Some(gate), Some(hearing)) => gate.run(hearing, self.backoff.clone()).await,
                 _ => Ok(()),
             }
         };
@@ -212,7 +212,7 @@ impl Satellite {
 
     /// Hold the link until a fatal error, or `Ok` once another version of the software is installed.
     async fn serve(&self, session: &Session<'_>) -> Result<()> {
-        let mut backoff = Backoff::new(self.backoff.0, self.backoff.1);
+        let mut backoff = self.backoff.clone();
         loop {
             let welcomed = match self.attempt(session).await {
                 Ok(Linked::Updated) => return Ok(()),
@@ -301,7 +301,7 @@ impl Satellite {
                     match frame {
                         Some(Ok(Frame::Text(text))) => match dispatcher.handle(&text) {
                             Outcome::Nothing => None,
-                                Outcome::Reply(reply) => Some(reply),
+                            Outcome::Reply(reply) => Some(reply),
                             Outcome::Update { reply, version } => {
                                 self.update(version, &outbox, &installed, &mut tasks);
                                 Some(reply)
@@ -467,7 +467,7 @@ impl Satellite {
             token: token.to_owned(),
             device_id: self.manifest.device().id().to_owned(),
             body: self.body.clone(),
-            backoff: Backoff::new(self.backoff.0, self.backoff.1),
+            backoff: self.backoff.clone(),
         };
         let audio = granted(protocol::AUDIO_CAPTURE) || granted(protocol::AUDIO_PLAYBACK);
         let hear = if audio && welcome.voice {
@@ -693,7 +693,7 @@ impl SatelliteBuilder {
 
     /// The reconnection delay: from `min`, doubled after each failure, up to `max` (default 0.5 s to 30 s).
     pub fn backoff(mut self, min: Duration, max: Duration) -> Self {
-        self.satellite.backoff = (min, max.max(min));
+        self.satellite.backoff = Backoff::new(min, max.max(min));
         self
     }
 

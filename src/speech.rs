@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tracing::{error, warn};
 
-use crate::audio::{AudioSink, frame_samples};
+use crate::audio::{AudioSink, Resampler, frame_samples};
 #[cfg(test)]
 use crate::i18n::CORE_UNREACHABLE;
 use crate::i18n::{Language, SPOKEN_CODE};
@@ -174,7 +174,8 @@ pub(crate) fn decode(wav: &[u8]) -> Result<(u32, Vec<i16>), String> {
                 if (format, channels, bits) != (Some(1), Some(1), Some(16)) {
                     return Err("not 16-bit mono PCM".into());
                 }
-                rate = chunk.get(4..8).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                let found = chunk.get(4..8).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+                rate = Some(found.filter(|&rate| rate > 0).ok_or("no sample rate")?);
             }
             b"data" => {
                 let rate = rate.ok_or("the data comes before its format")?;
@@ -185,28 +186,6 @@ pub(crate) fn decode(wav: &[u8]) -> Result<(u32, Vec<i16>), String> {
         rest = body.get(size + size % 2..).unwrap_or_default(); // chunks are padded to an even size
     }
     Err("no audio data".into())
-}
-
-/// `pcm` at `from` Hz, linearly resampled to `to` Hz.
-pub(crate) fn resample(pcm: &[i16], from: u32, to: u32) -> Vec<i16> {
-    if from == to || from == 0 {
-        return pcm.to_vec();
-    }
-    let length = (pcm.len() as u64 * u64::from(to) / u64::from(from)) as usize;
-    let step = f64::from(from) / f64::from(to);
-    (0..length)
-        .map(|i| {
-            let position = i as f64 * step;
-            let at = position as usize;
-            let (a, b) = match (pcm.get(at), pcm.get(at + 1)) {
-                (Some(&a), Some(&b)) => (a, b),
-                (Some(&a), None) => (a, a),
-                _ => (0, 0),
-            };
-            let fraction = position - at as f64;
-            (f64::from(a) + (f64::from(b) - f64::from(a)) * fraction).round() as i16
-        })
-        .collect()
 }
 
 /// Says a device code or a sentence through the speaker, in real time, in the background. The next
@@ -330,7 +309,8 @@ async fn play(
         let pcm = match step {
             Step::Pause(ms) => vec![0; (u64::from(rate) * u64::from(ms) / 1000) as usize],
             Step::Clip(text) => match index.clip(language, &text).map(decode) {
-                Some(Ok((clip_rate, pcm))) => resample(&pcm, clip_rate, rate),
+                Some(Ok((clip_rate, pcm))) if clip_rate == rate => pcm,
+                Some(Ok((clip_rate, pcm))) => Resampler::new(clip_rate, rate).pcm(&pcm),
                 Some(Err(problem)) => {
                     error!(clip = text, problem, "a recorded clip does not decode");
                     continue;
@@ -460,16 +440,6 @@ mod tests {
         let mut stereo = CLIPS[0].1.to_vec();
         stereo[22] = 2; // channels
         assert!(decode(&stereo).is_err());
-    }
-
-    #[test]
-    fn resampling_keeps_the_duration_and_the_shape() {
-        let ramp: Vec<i16> = (0..160).map(|i| i * 100).collect();
-        let up = resample(&ramp, 16_000, 48_000);
-        assert_eq!(up.len(), 480);
-        assert_eq!((up[0], up[3], up[4]), (0, 100, 133));
-        assert_eq!(resample(&ramp, 16_000, 16_000), ramp);
-        assert_eq!(resample(&ramp, 16_000, 8_000).len(), 80);
     }
 
     #[tokio::test(start_paused = true)]

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use reqwest::{Client, StatusCode};
+use reqwest::StatusCode;
 use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind};
 use serde::Deserialize;
 use serde_json::json;
@@ -28,8 +28,7 @@ use webrtc::peer_connection::{
 };
 
 use crate::audio::{AudioSink, AudioSource, Drain, SilenceSource};
-use crate::body::Body;
-use crate::client::{Backoff, Given};
+use crate::client::Given;
 use crate::error::{Error, Result};
 use crate::i18n::Language;
 use crate::media::{self, Played};
@@ -147,18 +146,7 @@ impl Audio {
     /// The voice of `link` with the assistant, sending the `microphone` or silence; a refused token
     /// is told on `refused`.
     pub(crate) fn hear(&self, link: &MediaLink, microphone: bool, refused: mpsc::UnboundedSender<()>) -> Option<Hear> {
-        let call = Call {
-            http: link.http.clone(),
-            url: format!("{}/satellites/{}/audio", link.core, link.device_id),
-            token: link.token.clone(),
-            device_id: link.device_id.clone(),
-            ice_servers: self.ice_servers.clone(),
-            gathering_timeout: self.gathering_timeout,
-            backoff: link.backoff.clone(),
-            body: link.body.clone(),
-            audio: self.clone(),
-            microphone,
-        };
+        let call = Call { link: link.clone(), audio: self.clone(), microphone };
         Some(Arc::new(move || {
             let (call, refused) = (call.clone(), refused.clone());
             Box::pin(async move {
@@ -191,24 +179,17 @@ impl Audio {
 /// The audio of one link: offered, and offered again when it fails, until the link ends (the task is
 /// aborted then) or the core refuses the token.
 #[derive(Clone)]
-pub(crate) struct Call {
-    pub(crate) http: Client,
-    /// `…/satellites/{device_id}/audio`.
-    pub(crate) url: String,
-    pub(crate) token: String,
-    pub(crate) device_id: String,
-    pub(crate) ice_servers: Vec<String>,
-    pub(crate) gathering_timeout: Duration,
-    pub(crate) backoff: Backoff,
-    pub(crate) body: Arc<dyn Body>,
-    pub(crate) audio: Audio,
+struct Call {
+    link: MediaLink,
+    audio: Audio,
     /// The microphone is sent (declared and allowed); silence otherwise.
-    pub(crate) microphone: bool,
+    microphone: bool,
 }
 
 impl Call {
     /// Talk until the token is refused ([`Error::TokenRefused`]); any other failure is offered again.
-    pub(crate) async fn run(mut self) -> Result<()> {
+    async fn run(self) -> Result<()> {
+        let mut backoff = self.link.backoff.clone();
         loop {
             let connected = match self.once().await {
                 Ok(connected) => connected,
@@ -218,7 +199,7 @@ impl Call {
                     false
                 }
             };
-            let delay = self.backoff.next(connected);
+            let delay = backoff.next(connected);
             debug!(?delay, "offering audio again");
             tokio::time::sleep(delay).await;
         }
@@ -240,7 +221,7 @@ impl Call {
     async fn peer(&self, events: Arc<Events>) -> Result<Arc<dyn PeerConnection>> {
         let mut media = MediaEngine::default();
         media.register_default_codecs()?;
-        peer(media, &self.ice_servers, events).await
+        peer(media, &self.audio.ice_servers, events).await
     }
 
     async fn converse(
@@ -249,14 +230,14 @@ impl Call {
         signals: &mut Signals,
         tasks: &mut JoinSet<()>,
     ) -> Result<bool> {
-        let track = local_track(&self.device_id, "microphone", RtpCodecKind::Audio, opus_codec())?;
+        let track = local_track(&self.link.device_id, "microphone", RtpCodecKind::Audio, opus_codec())?;
         let sender = peer.add_track(track.clone() as Arc<dyn TrackLocal>).await?;
 
-        let local = gathered(peer, signals, self.gathering_timeout).await?;
+        let local = gathered(peer, signals, self.audio.gathering_timeout).await?;
         trace!(sdp = %local, "offer");
-        let answer = self.offer(&local).await?;
-        trace!(sdp = %answer.sdp, "answer");
-        peer.set_remote_description(RTCSessionDescription::answer(answer.sdp)?).await?;
+        let answer = self.link.offer("audio", json!({"sdp": local, "type": "offer"})).await?;
+        trace!(sdp = %answer, "answer");
+        peer.set_remote_description(RTCSessionDescription::answer(answer)?).await?;
 
         let mut state = signals.state.clone();
         let gate = self.audio.gate.clone().filter(|_| self.microphone);
@@ -271,7 +252,7 @@ impl Call {
                 None => log_end("silence", media::send(SilenceSource::new(), track, sender)).await,
             }
         });
-        let body = self.body.clone();
+        let body = self.link.body.clone();
         let gate = self.audio.gate.clone();
         let played: Played = Arc::new(move |pcm: &[i16]| {
             body.heartbeat();
@@ -300,25 +281,23 @@ impl Call {
             }
         }
     }
+}
 
-    async fn offer(&self, sdp: &str) -> Result<Answer> {
-        let response = self
-            .http
-            .post(&self.url)
-            .bearer_auth(&self.token)
-            .json(&json!({"sdp": sdp, "type": "offer"}))
-            .send()
-            .await?;
+impl MediaLink {
+    /// Send `offer` to `…/satellites/{device_id}/{path}` (`audio`, `media`): the SDP of the core's
+    /// answer. A 401 is a refused token.
+    pub(crate) async fn offer(&self, path: &str, offer: serde_json::Value) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Answer {
+            sdp: String,
+        }
+        let url = format!("{}/satellites/{}/{path}", self.core, self.device_id);
+        let response = self.http.post(url).bearer_auth(&self.token).json(&offer).send().await?;
         if response.status() == StatusCode::UNAUTHORIZED {
             return Err(Error::TokenRefused);
         }
-        Ok(success(response).await?.json().await?)
+        Ok(success(response).await?.json::<Answer>().await?.sdp)
     }
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Answer {
-    pub(crate) sdp: String,
 }
 
 /// A peer connection with `media`'s codecs, its ICE candidates gathered on this machine's interfaces
