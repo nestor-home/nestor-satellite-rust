@@ -301,7 +301,7 @@ impl Satellite {
                     match frame {
                         Some(Ok(Frame::Text(text))) => match dispatcher.handle(&text) {
                             Outcome::Nothing => None,
-                                Outcome::Reply(reply) => Some(reply),
+                            Outcome::Reply(reply) => Some(reply),
                             Outcome::Update { reply, version } => {
                                 self.update(version, &outbox, &installed, &mut tasks);
                                 Some(reply)
