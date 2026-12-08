@@ -174,10 +174,10 @@ fn from_core() -> Vec<Value> {
         json!({"type": "intent.sleep", "id": "m-16", "at": at, "payload": {"reason": "no_speech"}}),
         json!({"type": "welcome", "id": "m-17", "at": at,
                "payload": {"device_id": "enceinte-salon", "room": "salon", "capabilities": ["audio.capture"],
-                           "wake": {"word": "Nestor", "variants": [], "sensitivity": 0.5, "model": null}}}),
+                           "wake": {"word": "Nestor", "variants": [], "sensitivity": 0.5}}}),
         json!({"type": "intent.wake_word", "id": "m-18", "at": at, "payload": wake()}),
         json!({"type": "intent.wake_word", "id": "m-19", "at": at,
-               "payload": {"word": "Zoé", "variants": ["Zoe"], "sensitivity": 1, "model": null}}),
+               "payload": {"word": "Zoé", "variants": ["Zoe"], "sensitivity": 1}}),
     ]
 }
 
@@ -200,7 +200,7 @@ fn the_sdk_refuses_a_wake_word_the_schemas_refuse() {
         ("no sensitivity key", |w| drop(w.as_object_mut().unwrap().remove("sensitivity"))),
         ("a sensitivity above 1", |w| w["sensitivity"] = json!(1.01)),
         ("a sensitivity below 0", |w| w["sensitivity"] = json!(-0.1)),
-        ("no model key", |w| drop(w.as_object_mut().unwrap().remove("model"))),
+        ("a null model", |w| w["model"] = Value::Null),
         ("a digest in capitals", |w| w["model"]["sha256"] = json!("A".repeat(64))),
         ("a digest too short", |w| w["model"]["sha256"] = json!("a".repeat(63))),
         ("an empty model", |w| w["model"]["size"] = json!(0)),

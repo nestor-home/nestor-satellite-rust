@@ -95,8 +95,9 @@ let button = satellite.observer();
 
 A household has one wake word, with written variants (other spellings that should wake it too) and
 a sensitivity from 0 to 1 (higher wakes more easily, and more often by mistake). Nestor gives them
-to each satellite when it connects and again when they change; the satellite reports what hears the
-word (`observation.wake_word`). Detection stays on the device.
+to each satellite when it connects and again when they change, with `model` only when the household
+has one; the satellite reports what hears the word (`observation.wake_word`, with `error` only when
+something went wrong). Detection stays on the device.
 
 `KeywordEngine` hears any word by keyword spotting with sherpa-onnx. This is not transcription: the
 word and each variant are spelled into the model's pieces, and the transducer's decoder searches only

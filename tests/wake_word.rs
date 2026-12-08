@@ -93,8 +93,13 @@ fn reported(core: &FakeCore) -> Vec<Value> {
     core.received_of("observation.wake_word").into_iter().map(|m| m["payload"].clone()).collect()
 }
 
-fn wake(word: &str, model: Value) -> Value {
-    json!({"word": word, "variants": [], "sensitivity": 0.5, "model": model})
+/// The household's `word` at the default sensitivity, with `model` when given.
+fn wake(word: &str, model: Option<Value>) -> Value {
+    let mut wake = json!({"word": word, "variants": [], "sensitivity": 0.5});
+    if let Some(model) = model {
+        wake["model"] = model;
+    }
+    wake
 }
 
 const MODEL: &[u8] = b"a model trained for Nestor";
@@ -105,7 +110,7 @@ fn model(format: &str) -> Value {
 
 #[tokio::test]
 async fn the_word_given_on_the_device_is_heard_until_the_core_gives_the_household_s_and_only_that_is_reported() {
-    let given = json!({"word": "Richie", "variants": ["Ritchie", "Richi"], "sensitivity": 0.7, "model": null});
+    let given = json!({"word": "Richie", "variants": ["Ritchie", "Richi"], "sensitivity": 0.7});
     let script = vec![support::envelope("intent.wake_word", "i-1", given)];
     let (url, core) = FakeCore { script, script_after: Duration::from_millis(200), ..Default::default() }.serve().await;
     let (_dir, tokens) = paired(&url);
@@ -119,7 +124,7 @@ async fn the_word_given_on_the_device_is_heard_until_the_core_gives_the_househol
         [r#"keywords hey jarvis ["hey jarvice"] 0.2"#, r#"keywords Richie ["Ritchie", "Richi"] 0.7"#],
         "the core's word, variants and sensitivity replace the device's"
     );
-    assert_eq!(reported(&core), [json!({"word": "Richie", "engine": "keywords", "error": null})]);
+    assert_eq!(reported(&core), [json!({"word": "Richie", "engine": "keywords"})]);
     let acked: Vec<Value> = core.received_of("ack").iter().map(|a| a["payload"]["of"].clone()).collect();
     assert_eq!(acked, [json!("i-1")]);
 }
@@ -129,7 +134,7 @@ async fn a_model_of_a_supported_format_is_fetched_with_the_token_checked_kept_by
     let digest = sha256(MODEL);
     let closes = std::collections::VecDeque::from([1001]).into();
     let core = FakeCore {
-        wake: Some(wake("Nestor", model("livekit-v2"))),
+        wake: Some(wake("Nestor", Some(model("livekit-v2")))),
         wake_models: [(digest.clone(), MODEL.to_vec())].into(),
         closes,
         close_after: Duration::from_millis(300),
@@ -141,7 +146,7 @@ async fn a_model_of_a_supported_format_is_fetched_with_the_token_checked_kept_by
     let satellite = builder(&url, &tokens).wake_engines(engines.clone()).build().unwrap();
     satellite.run_until(wait_for(|| reported(&core).len() == 2)).await.unwrap();
 
-    let used = json!({"word": "Nestor", "engine": "model", "error": null});
+    let used = json!({"word": "Nestor", "engine": "model"});
     assert_eq!(reported(&core), [used.clone(), used], "reported again on the next link");
     assert_eq!(asked(&noted), ["livekit-v2 Nestor a model trained for Nestor"], "built once");
     assert_eq!(*core.model_fetches.lock().unwrap(), [("nst1_p0".to_owned(), digest.clone())], "fetched once");
@@ -190,7 +195,7 @@ async fn a_model_that_cannot_be_used_is_reported_and_the_same_word_is_heard_by_k
 async fn a_model_of_a_format_without_an_engine_is_not_fetched_and_keyword_spotting_hears_the_word() {
     let digest = sha256(MODEL);
     let core = FakeCore {
-        wake: Some(wake("Nestor", model("openwakeword"))),
+        wake: Some(wake("Nestor", Some(model("openwakeword")))),
         wake_models: [(digest, MODEL.to_vec())].into(),
         ..Default::default()
     };
@@ -208,16 +213,16 @@ async fn a_model_of_a_format_without_an_engine_is_not_fetched_and_keyword_spotti
 
 #[tokio::test]
 async fn a_device_without_engines_reports_that_nothing_hears_the_word() {
-    let (url, core) = FakeCore { wake: Some(wake("Nestor", Value::Null)), ..Default::default() }.serve().await;
+    let (url, core) = FakeCore { wake: Some(wake("Nestor", None)), ..Default::default() }.serve().await;
     let (_dir, tokens) = paired(&url);
     let satellite = builder(&url, &tokens).build().unwrap();
     satellite.run_until(wait_for(|| !reported(&core).is_empty())).await.unwrap();
-    assert_eq!(reported(&core), [json!({"word": "Nestor", "engine": "none", "error": null})]);
+    assert_eq!(reported(&core), [json!({"word": "Nestor", "engine": "none"})]);
 }
 
 #[tokio::test]
 async fn a_device_not_allowed_its_microphone_ignores_the_word() {
-    let script = vec![support::envelope("intent.wake_word", "i-1", wake("Richie", Value::Null))];
+    let script = vec![support::envelope("intent.wake_word", "i-1", wake("Richie", None))];
     let core = FakeCore { script, withheld: vec!["audio.capture"], ..Default::default() };
     let (url, core) = core.serve().await;
     let (_dir, tokens) = paired(&url);

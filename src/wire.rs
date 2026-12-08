@@ -158,8 +158,8 @@ pub fn wake_listen() -> Value {
     envelope(WAKE, json!({ "by": WakeBy::Listen.as_str() }))
 }
 
-/// `observation.wake_word {word, engine, error}`: what listens for `word` now, and why the model given
-/// could not be used (`error`, cut to 500 characters; `None` when nothing went wrong).
+/// `observation.wake_word {word, engine, error?}`: what listens for `word` now, and why the model given
+/// could not be used (`error`, cut to 500 characters; absent when nothing went wrong).
 pub fn wake_word_engine(word: &str, engine: WakeEngine, error: Option<&str>) -> Result<Value, ProtocolError> {
     checked_word(word)?;
     let error = error.map(|error| {
@@ -167,7 +167,11 @@ pub fn wake_word_engine(word: &str, engine: WakeEngine, error: Option<&str>) -> 
         let error = if error.is_empty() { "unknown error" } else { error };
         error.chars().take(MAX_WAKE_ERROR).collect::<String>()
     });
-    Ok(envelope(WAKE_WORD, json!({ "word": word, "engine": engine.as_str(), "error": error })))
+    let mut payload = json!({ "word": word, "engine": engine.as_str() });
+    if let Some(error) = error {
+        payload["error"] = json!(error);
+    }
+    Ok(envelope(WAKE_WORD, payload))
 }
 
 fn checked_word(word: &str) -> Result<(), ProtocolError> {
@@ -238,13 +242,8 @@ pub struct Welcome {
 }
 
 /// A field that may be missing, never `null`.
-fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<WakeSetting>, D::Error> {
-    WakeSetting::deserialize(deserializer).map(Some)
-}
-
-/// A field that may be `null`, never missing.
-fn nullable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<WakeModel>, D::Error> {
-    Option::deserialize(deserializer)
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 /// The household's wake word (`welcome.wake`, `intent.wake_word`): one for every satellite.
@@ -257,8 +256,8 @@ pub struct WakeSetting {
     pub variants: Vec<String>,
     /// From 0 to 1: higher wakes more easily (and more often by mistake).
     pub sensitivity: f64,
-    /// A model trained elsewhere for the word, fetched from the core; `None`: keyword spotting.
-    #[serde(deserialize_with = "nullable")]
+    /// A model trained elsewhere for the word, fetched from the core; absent (`None`): keyword spotting.
+    #[serde(default, deserialize_with = "present")]
     pub model: Option<WakeModel>,
 }
 
@@ -728,7 +727,7 @@ mod tests {
         let payload = json!({"word": "Nestor", "variants": ["Nester"], "sensitivity": 0.7, "model": model});
         let intent = nestor(&message(INTENT_WAKE_WORD, payload));
         assert_eq!(intent.message, Message::Intent(Intent::WakeWord(setting)));
-        let wake = json!({"word": "Zoé", "variants": [], "sensitivity": 0.5, "model": null});
+        let wake = json!({"word": "Zoé", "variants": [], "sensitivity": 0.5});
         let welcome =
             nestor(&message(WELCOME, json!({"device_id": "a", "room": "b", "capabilities": [], "wake": wake})));
         let Message::Welcome(welcome) = welcome.message else { panic!("a welcome") };
@@ -737,7 +736,7 @@ mod tests {
         let told = wake_word_engine("Nestor", WakeEngine::Keywords, Some(&"é".repeat(501))).unwrap();
         assert_eq!(told["payload"]["error"].as_str().unwrap().chars().count(), MAX_WAKE_ERROR);
         let told = wake_word_engine("Nestor", WakeEngine::Model, None).unwrap();
-        assert_eq!(told["payload"], json!({"word": "Nestor", "engine": "model", "error": null}));
+        assert_eq!(told["payload"], json!({"word": "Nestor", "engine": "model"}), "no error: absent");
         assert!(wake_word_engine("", WakeEngine::None, None).is_err());
     }
 
