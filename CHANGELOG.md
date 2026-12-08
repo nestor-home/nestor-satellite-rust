@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.8.0](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.7.2...v0.8.0) (2026-12-08)
+
+
+### ⚠ BREAKING CHANGES
+
+* wake the microphone on a word or a person, sleep when the core says ([#79](https://github.com/nestor-home/nestor-satellite-rust/issues/79))
+
+### Features
+
+* wake the microphone on a word or a person, sleep when the core says ([#79](https://github.com/nestor-home/nestor-satellite-rust/issues/79)) ([3cf987c](https://github.com/nestor-home/nestor-satellite-rust/commit/3cf987c53f2a2d9d9b6660ccd62b84078be8d504))
+
 ## [0.7.2](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.7.1...v0.7.2) (2026-11-26)
 
 
