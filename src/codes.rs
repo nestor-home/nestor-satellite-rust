@@ -52,9 +52,13 @@ impl EnrollmentCode {
     /// The SHA-256 of the canonical form, in lowercase hex: how a refused code is kept on disk
     /// (never in clear).
     pub fn digest(&self) -> String {
-        let digest = ring::digest::digest(&ring::digest::SHA256, self.0.as_bytes());
-        digest.as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
+        sha256(self.0.as_bytes())
     }
+}
+
+/// The SHA-256 of `bytes`, in lowercase hex.
+pub(crate) fn sha256(bytes: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, bytes).as_ref().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 impl fmt::Debug for EnrollmentCode {

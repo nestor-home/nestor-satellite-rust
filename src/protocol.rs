@@ -173,6 +173,32 @@ impl SleepReason {
     }
 }
 
+/// What listens for the household's wake word on the device (`observation.wake_word`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum WakeEngine {
+    /// Open-vocabulary keyword spotting: any word, at once, more false wakes.
+    Keywords,
+    /// A model trained for the word.
+    Model,
+    /// Nothing: the device wakes by a person's action only.
+    None,
+}
+
+impl WakeEngine {
+    /// Every engine, in the schema's order.
+    pub const ALL: [Self; 3] = [Self::Keywords, Self::Model, Self::None];
+
+    /// The wire name (`"keywords"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Keywords => "keywords",
+            Self::Model => "model",
+            Self::None => "none",
+        }
+    }
+}
+
 /// Where the microphone stands, for the device to show it ([`Body::waking`](crate::Body::waking)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Waking {

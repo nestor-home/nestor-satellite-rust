@@ -10,7 +10,7 @@ use tracing::{debug, warn};
 
 use crate::body::Body;
 use crate::text::TextDisplay;
-use crate::wire::{self, Intent, MediaIntent, Message, WakeIntent, Welcome};
+use crate::wire::{self, Intent, MediaIntent, Message, WakeIntent, WakeSetting, Welcome};
 
 /// What the connection has to do after a message.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,6 +44,13 @@ pub enum Outcome {
         reply: String,
         /// What is asked.
         wake: WakeIntent,
+    },
+    /// Send this reply (the `ack`), and listen for the household's new word (W7).
+    WakeWord {
+        /// The `ack`, as JSON text.
+        reply: String,
+        /// The word, and its model when it has one.
+        setting: WakeSetting,
     },
 }
 
@@ -89,6 +96,9 @@ impl Dispatcher {
                 Outcome::Media { reply: wire::ack(&received.id).to_string(), of: received.id, media }
             }
             Message::Intent(Intent::Wake(wake)) => Outcome::Wake { reply: wire::ack(&received.id).to_string(), wake },
+            Message::Intent(Intent::WakeWord(setting)) => {
+                Outcome::WakeWord { reply: wire::ack(&received.id).to_string(), setting }
+            }
             Message::Intent(intent) => {
                 match intent {
                     Intent::Behavior(behavior) => self.body.behavior(behavior),
@@ -99,7 +109,7 @@ impl Dispatcher {
                         Some(display) => display.show_text(&text, last),
                         None => debug!("intent.text without a text display: not shown"),
                     },
-                    Intent::Update { .. } | Intent::Media(_) | Intent::Wake(_) => {} // handled above: the link carries them out
+                    Intent::Update { .. } | Intent::Media(_) | Intent::Wake(_) | Intent::WakeWord(_) => {} // handled above: the link carries them out
                 }
                 Outcome::Reply(wire::ack(&received.id).to_string())
             }

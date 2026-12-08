@@ -2,7 +2,7 @@
 //! integration tests.
 #![allow(dead_code, clippy::unwrap_used)] // each test file uses part of it; helpers fail loudly
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -33,7 +33,8 @@ pub enum Codes {
 /// handed out (`nst1_p…`) and closes the link with 4401 for any other, welcomes the device with
 /// what it declared but `withheld`, sends `script` (`script_after` the welcome), and closes each link with the next code of
 /// `closes` (if any) `close_after` the welcome. Audio offers are noted and answered 503 (401 when `audio_refused`).
-/// The welcome says `voice` when given. Media offers are noted and answered 503 after `media_hold`, as a
+/// The welcome says `voice` and `wake` when given. Wake word models are served from `wake_models`
+/// by their digest (404 for any other), each fetch noted. Media offers are noted and answered 503 after `media_hold`, as a
 /// core that never connects: the session stays in its offer until then. [`FakeCore::send`] sends on
 /// the current link.
 #[derive(Default)]
@@ -69,6 +70,12 @@ pub struct FakeCore {
     pub media_offers: Mutex<Vec<(String, Value)>>,
     /// Sends on the current link.
     pub link: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Value>>>,
+    /// What `welcome` says of `wake` (absent when `None`).
+    pub wake: Option<Value>,
+    /// The wake word models served, by the digest asked.
+    pub wake_models: BTreeMap<String, Vec<u8>>,
+    /// The token and digest of each model fetched.
+    pub model_fetches: Mutex<Vec<(String, String)>>,
 }
 
 impl FakeCore {
@@ -81,6 +88,7 @@ impl FakeCore {
             .route("/satellites/{device}/link", any(link))
             .route("/satellites/{device}/audio", post(offer))
             .route("/satellites/{device}/media", post(media_offer))
+            .route("/satellites/{device}/wake-model/{sha256}", get(wake_model))
             .with_state(core.clone());
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -216,6 +224,19 @@ async fn media_offer(State(core): State<Arc<FakeCore>>, headers: HeaderMap, Json
     StatusCode::SERVICE_UNAVAILABLE
 }
 
+async fn wake_model(
+    State(core): State<Arc<FakeCore>>,
+    Path((_device, sha256)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Response {
+    let token = headers["authorization"].to_str().unwrap().trim_start_matches("Bearer ").to_owned();
+    core.model_fetches.lock().unwrap().push((token, sha256.clone()));
+    match core.wake_models.get(&sha256) {
+        Some(bytes) => bytes.clone().into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn link(State(core): State<Arc<FakeCore>>, upgrade: WebSocketUpgrade) -> Response {
     upgrade.on_upgrade(move |socket| linked(core, socket))
 }
@@ -256,6 +277,9 @@ async fn linked(core: Arc<FakeCore>, mut socket: WebSocket) {
     let mut welcome = json!({"device_id": manifest["device"]["id"], "room": "salon", "capabilities": allowed});
     if let Some(voice) = core.voice {
         welcome["voice"] = voice.into();
+    }
+    if let Some(wake) = &core.wake {
+        welcome["wake"] = wake.clone();
     }
     send(&mut socket, &envelope("welcome", "w-1", welcome)).await;
     let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();

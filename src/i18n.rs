@@ -75,12 +75,6 @@ impl Language {
         self.say(id, &[])
     }
 
-    /// The sentence `id` of the catalogue, without arguments: for a command built on the SDK to say
-    /// what the SDK words (`no-trigger`).
-    pub fn sentence(self, id: &str) -> String {
-        self.say(id, &[])
-    }
-
     /// The sentence `id` of the catalogue, with its arguments.
     pub(crate) fn say(self, id: &str, args: &[(&str, FluentValue<'_>)]) -> String {
         let bundle = bundle(self);

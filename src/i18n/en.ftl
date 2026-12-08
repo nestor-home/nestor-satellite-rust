@@ -45,4 +45,13 @@ wake-not-allowed = Woken, but Nestor does not take this device's microphone: bac
 wake-in-call = Not woken: a call has the microphone.
 wake-word-refused = A wake word heard that Nestor cannot be told ({ $error }): ignored.
 wake-detection-failed = The wake word or voice activity detection broke: this device is now woken by hand only.
-no-trigger = Nothing wakes this device: its microphone goes to Nestor only right after a question Nestor asks aloud. Give it a wake word (--wake-word) or press Enter to talk (--enter-to-talk).
+wake-word-applied = Wake word "{ $word }", heard by { $engine ->
+        [model] its trained model
+        [keywords] keyword spotting
+       *[none] nothing: woken by hand only
+    }.
+wake-word-degraded = Wake word "{ $word }", heard by { $engine ->
+        [model] its trained model
+        [keywords] keyword spotting
+       *[none] nothing: woken by hand only
+    } ({ $error }).

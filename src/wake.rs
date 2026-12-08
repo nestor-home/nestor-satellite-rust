@@ -1,4 +1,4 @@
-//! Waking, rules W1 to W6 of `nestor.satellite/1` (feature `voice`): the microphone goes to the core
+//! Waking, rules W1 to W7 of `nestor.satellite/1` (feature `voice`): the microphone goes to the core
 //! only between a trigger and the end the core decides, whatever the driver does. The gate stands
 //! between the microphone and the audio connection:
 //!
@@ -19,6 +19,9 @@
 //!   nothing (the ack only).
 //! - W6. Asleep, with a [`VoiceActivity`], it reports when people speak in the room
 //!   (`observation.speech.activity`).
+//! - W7. With [`WakeEngines`], it listens for the household's word and its variants as the core last
+//!   gave them, at their sensitivity: by the household's model when it has an engine for its format
+//!   (fetched from the core and checked), else by keyword spotting (`crate::words`).
 //!
 //! The microphone is open for the satellite's whole life ([`Gate::run`]), listened to on the device
 //! only, its detectors on a thread of their own; the audio connection reads the gate
@@ -27,8 +30,9 @@
 //!
 //! The ports here need nothing; `nestor_satellite::detectors` (feature `wake`) implements them.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::panic::AssertUnwindSafe;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -36,6 +40,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use fluent_bundle::FluentValue;
 use serde_json::Value;
+use thiserror::Error;
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 use tracing::{error, info, warn};
@@ -84,6 +89,83 @@ pub trait WakeWord: Send + 'static {
     fn reset(&mut self) {}
 }
 
+/// A wake word that cannot be listened for.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{0}")]
+pub struct WakeWordError(pub String);
+
+/// What to listen for (W7): the household's word, its written variants, how easily to wake, and
+/// for a dedicated model's engine, the model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WakeWordSpec {
+    /// The word as people say it ("Nestor"): what [`Detection::word`] says, whichever spelling was
+    /// heard.
+    pub word: String,
+    /// Other spellings that should wake the device too ("Nester").
+    pub variants: Vec<String>,
+    /// From 0 to 1: higher wakes more easily (and more often by mistake); 0.5 by default.
+    pub sensitivity: f64,
+    /// The dedicated model, for the engine of its format only; `None` for keyword spotting.
+    pub model: Option<ModelFile>,
+}
+
+/// A dedicated model of the household's word, fetched from the core: its size and SHA-256 were
+/// checked before it was handed over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelFile {
+    /// Its format, as declared when it was uploaded (`livekit-v2`).
+    pub format: String,
+    /// Where it is kept on the device.
+    pub path: PathBuf,
+}
+
+/// Builds what listens for a word: keyword spotting, or the engine of a model format. Building may
+/// take a while (a model loaded, fetched once): run it off the runtime's workers
+/// ([`tokio::task::spawn_blocking`]).
+#[async_trait]
+pub trait WakeWordEngine: Send + Sync + 'static {
+    /// The detector of `spec`.
+    async fn build(&self, spec: &WakeWordSpec) -> Result<Box<dyn WakeWord>, WakeWordError>;
+}
+
+/// The engines a device listens for the household's word with (W7): keyword spotting for any word,
+/// and one engine per dedicated model format. A model of a format without an engine is not fetched:
+/// the device says so and listens by keywords.
+#[derive(Clone, Default)]
+pub struct WakeEngines {
+    keywords: Option<Arc<dyn WakeWordEngine>>,
+    models: BTreeMap<String, Arc<dyn WakeWordEngine>>,
+}
+
+impl WakeEngines {
+    /// No engine yet.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Any word by keyword spotting (`nestor_satellite::detectors::KeywordEngine`, feature `wake`).
+    pub fn keywords(mut self, engine: impl WakeWordEngine) -> Self {
+        self.keywords = Some(Arc::new(engine));
+        self
+    }
+
+    /// Dedicated models of `format` (as the core names it: `livekit-v2`) by `engine`.
+    pub fn model(mut self, format: impl Into<String>, engine: impl WakeWordEngine) -> Self {
+        self.models.insert(format.into(), Arc::new(engine));
+        self
+    }
+
+    /// The keyword spotting engine, if any.
+    pub(crate) fn keyword_engine(&self) -> Option<&Arc<dyn WakeWordEngine>> {
+        self.keywords.as_ref()
+    }
+
+    /// The engine of models of `format`, if any.
+    pub(crate) fn model_engine(&self, format: &str) -> Option<&Arc<dyn WakeWordEngine>> {
+        self.models.get(format)
+    }
+}
+
 /// Tells speech from silence in the microphone's frames, on the device.
 pub trait VoiceActivity: Send + 'static {
     /// Whether someone speaks in these 20 ms (mono, at `sample_rate`). Returns at once.
@@ -93,11 +175,10 @@ pub trait VoiceActivity: Send + 'static {
     fn reset(&mut self) {}
 }
 
-/// What the microphone is heard with: the source stays with [`Gate::run`], the detectors go to
-/// their thread.
+/// What the microphone is heard with: the source stays with [`Gate::run`], the voice activity goes
+/// to the detection thread, the word comes later ([`Gate::listen_for`]).
 pub(crate) struct Hearing {
     pub(crate) source: Box<dyn AudioSource>,
-    pub(crate) word: Option<Box<dyn WakeWord>>,
     pub(crate) vad: Option<Box<dyn VoiceActivity>>,
 }
 
@@ -146,6 +227,10 @@ struct State {
     streak: u32,
     /// The detectors forget what they heard before the next frame.
     fresh: bool,
+    /// The word's detector to listen with from the next frame (`Some(None)`: none any more).
+    word: Option<Option<Box<dyn WakeWord>>>,
+    /// What the word's delay keeps, in frames.
+    lookback: usize,
 }
 
 impl State {
@@ -188,8 +273,6 @@ enum Trigger {
 pub(crate) struct Gate {
     /// The microphone's rate, known once it is open (a device may open at another rate than asked).
     sample_rate: AtomicU32,
-    /// What the word's delay keeps, in frames.
-    lookback: usize,
     state: StdMutex<State>,
     /// A frame arrived awake, or the state changed.
     arrived: Notify,
@@ -202,10 +285,8 @@ impl Gate {
     /// The gate of `hearing`'s microphone, which tells `outlet` what it does; it hears once
     /// [`run`](Self::run).
     pub(crate) fn new(hearing: &Hearing, outlet: Arc<dyn Outlet>, language: Language) -> Arc<Self> {
-        let lookback = hearing.word.as_ref().map_or(0, |word| word.delay().div_duration_f64(FRAME).ceil() as usize);
         Arc::new(Self {
             sample_rate: AtomicU32::new(hearing.source.sample_rate()),
-            lookback,
             state: StdMutex::new(State::default()),
             arrived: Notify::new(),
             stop: Notify::new(),
@@ -237,8 +318,8 @@ impl Gate {
     /// [`stop`](Self::stop); dropped, it stops hearing all the same. An error when the detection
     /// thread cannot run.
     pub(crate) async fn run(self: &Arc<Self>, hearing: Hearing, mut backoff: Backoff) -> Result<()> {
-        let Hearing { mut source, word, vad } = hearing;
-        let mut listener = Listener::start(self.clone(), Detectors { word, vad })?;
+        let Hearing { mut source, vad } = hearing;
+        let mut listener = Listener::start(self.clone(), Detectors { word: None, vad })?;
         loop {
             let mut heard = false;
             let failure = match source.start().await {
@@ -358,6 +439,15 @@ impl Gate {
         }
     }
 
+    /// Listen for a word with `word` from the next frame (W7), or for none; what was heard before
+    /// does not carry over to it.
+    pub(crate) fn listen_for(&self, word: Option<Box<dyn WakeWord>>) {
+        let mut state = self.state();
+        state.lookback = word.as_ref().map_or(0, |word| word.delay().div_duration_f64(FRAME).ceil() as usize);
+        state.word = Some(word);
+        state.ring.clear();
+    }
+
     /// The core's audio, as it is played: `intent.listen` opens while its voice plays and up to 3 s
     /// after (W5).
     pub(crate) fn played(&self, pcm: &[i16]) {
@@ -370,6 +460,9 @@ impl Gate {
     fn hear(&self, pcm: Vec<i16>, rate: u32, detectors: &mut Detectors) {
         let (fresh, asleep) = {
             let mut state = self.state();
+            if let Some(word) = state.word.take() {
+                detectors.word = word;
+            }
             if let Some(tap) = &state.tap {
                 tap.push(pcm);
                 return; // in a call, the call has the microphone: nothing is listened to for waking
@@ -397,7 +490,8 @@ impl Gate {
                 self.arrived.notify_waiters();
                 return;
             }
-            keep(&mut state.ring, heard, self.lookback);
+            let lookback = state.lookback;
+            keep(&mut state.ring, heard, lookback);
             if let Some(speech) = speech {
                 self.activity(&mut state, speech);
             }
@@ -748,13 +842,12 @@ mod tests {
     fn setup_at(opens_at: u32, word: bool, vad: Option<Box<dyn VoiceActivity>>) -> Setup {
         let (room, heard) = mpsc::unbounded_channel();
         let (asking, asked) = mpsc::unbounded_channel();
-        let hearing = Hearing {
-            source: Box::new(Room { heard, asked: asking, opens_at, rate: 48_000 }),
-            word: word.then(|| Box::new(Word) as Box<dyn WakeWord>),
-            vad,
-        };
+        let hearing = Hearing { source: Box::new(Room { heard, asked: asking, opens_at, rate: 48_000 }), vad };
         let link = Arc::new(Link { linked: AtomicBool::new(true), ..Link::default() });
         let gate = Gate::new(&hearing, link.clone(), Language::En);
+        if word {
+            gate.listen_for(Some(Box::new(Word)));
+        }
         let running = gate.clone();
         let backoff = Backoff::new(Duration::from_millis(10), Duration::from_millis(10));
         tokio::spawn(async move { running.run(hearing, backoff).await });
@@ -788,6 +881,36 @@ mod tests {
         setup.gate.handle(WakeIntent::Sleep(None));
         assert_eq!(read(&mut reader, 1).await, [0], "any intent.sleep puts it to sleep");
         assert_eq!(*setup.link.shown.lock().unwrap(), [Waking::Awake, Waking::Asleep]);
+    }
+
+    /// Hears "Richie" in a frame of 98, at once.
+    struct Richie;
+
+    impl WakeWord for Richie {
+        fn hear(&mut self, pcm: &[i16], _sample_rate: u32) -> Option<Detection> {
+            (pcm[0] == 98).then(|| Detection { word: "Richie".into(), score: 0.9 })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_new_word_is_heard_from_the_next_frame_and_the_old_one_no_longer_wakes() {
+        let mut setup = setup(true, false);
+        let mut reader = setup.gate.reader();
+        setup.opened().await;
+        setup.gate.listen_for(Some(Box::new(Richie)));
+        setup.say(&[99, 1]).await;
+        assert!(setup.link.sent().is_empty(), "the old word no longer wakes it");
+        setup.say(&[98]).await;
+        assert_eq!(
+            setup.link.sent(),
+            [serde_json::json!(["observation.wake", {"by": "word", "word": "Richie", "score": 0.9}])]
+        );
+        setup.say(&[7]).await;
+        assert_eq!(read(&mut reader, 1).await, [7], "awake, what follows the word goes out");
+        setup.gate.sleep();
+        setup.gate.listen_for(None);
+        setup.say(&[98, 99]).await;
+        assert_eq!(setup.link.sent().len(), 1, "no word any more: woken by hand only");
     }
 
     #[tokio::test]

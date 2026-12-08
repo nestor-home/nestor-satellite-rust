@@ -6,7 +6,7 @@
 //! the core talks (`welcome.voice`). Sessions a person opens to watch or call through the device, and
 //! still pictures, follow the rules of [`crate::sessions`]. The microphone goes to the core only
 //! while the device is awake, from its wake word or [`Observer::wake`] to the core's `intent.sleep`
-//! (`crate::wake`). With an [`Updater`], it reports and installs newer versions of its software
+//! (`crate::wake`); the word is the household's, given by the core (`crate::words`). With an [`Updater`], it reports and installs newer versions of its software
 //! ([`crate::update`]).
 
 use std::collections::{BTreeSet, HashSet};
@@ -36,9 +36,9 @@ use crate::protocol::{self, EnrollmentMethod, Manifest, PairingMethod, Waking};
 use crate::sessions::{MediaIndicator, MediaLink, MediaSessions, VoiceHold};
 use crate::text::TextDisplay;
 use crate::update::{GRACE, Restart, Updater, Updates};
-use crate::voice::{Audio, Gate, RecordedVoice, VoiceSetup};
+use crate::voice::{Audio, Fetch, Gate, RecordedVoice, VoiceSetup};
 #[cfg(feature = "voice")]
-use crate::wake::{VoiceActivity, WakeWord};
+use crate::wake::{VoiceActivity, WakeEngines};
 use crate::wire::{self, Welcome};
 
 /// Where an enrollment code handed in is waiting for the pairing in progress.
@@ -170,8 +170,13 @@ impl Satellite {
         let http = Client::builder().timeout(Duration::from_secs(10)).build()?;
         let language = self.presenter.language;
         let (mut audio, hearing) = self.voice.open(language).await?;
-        let wiring = Wiring { shared: self.shared.clone(), body: self.body.clone(), voice: audio.recorded(), language };
-        audio.gate = hearing.as_ref().map(|hearing| Gate::new(hearing, Arc::new(wiring), language));
+        let wiring: Arc<dyn Outlet> = Arc::new(Wiring {
+            shared: self.shared.clone(),
+            body: self.body.clone(),
+            voice: audio.recorded(),
+            language,
+        });
+        audio.gate = hearing.as_ref().map(|hearing| Gate::new(hearing, wiring.clone(), language));
         self.shared.set_gate(audio.gate.clone());
         let session = Session { http: &http, audio: &audio };
         let late = async {
@@ -192,9 +197,21 @@ impl Satellite {
             Ok::<_, Error>(restart)
         };
         // The microphone is heard until the work stops it; it ends the run first only when it cannot.
+        // Meanwhile the household's word is listened for.
         let hearing = async {
             match (&audio.gate, hearing) {
-                (Some(gate), Some(hearing)) => gate.run(hearing, self.backoff.clone()).await,
+                (Some(gate), Some(hearing)) => {
+                    let words = async {
+                        match &audio.words {
+                            Some(words) => words.run(gate, &*wiring).await,
+                            None => pending().await,
+                        }
+                    };
+                    tokio::select! {
+                        heard = gate.run(hearing, self.backoff.clone()) => heard,
+                        () = words => Ok(()),
+                    }
+                }
                 _ => Ok(()),
             }
         };
@@ -306,6 +323,10 @@ impl Satellite {
                                 self.update(version, &outbox, &installed, &mut tasks);
                                 Some(reply)
                             }
+                            Outcome::WakeWord { reply, setting } => {
+                                self.listen_for(session, token, setting);
+                                Some(reply)
+                            }
                             Outcome::Wake { reply, wake } => {
                                 match self.shared.gate() {
                                     Some(gate) => gate.handle(wake),
@@ -339,9 +360,13 @@ impl Satellite {
                                     if let Some(updates) = self.allowed_updates(&welcome) {
                                         tasks.spawn(updates.report(outbox.clone()));
                                     }
+                                    let wake = welcome.wake.clone();
                                     self.shared.set_welcome(welcome);
                                     self.shared.set_link(Some(outbox.clone()));
                                     self.body.connected(true);
+                                    if let Some(setting) = wake {
+                                        self.listen_for(session, token, setting);
+                                    }
                                 } else {
                                     self.shared.set_welcome(welcome);
                                 }
@@ -418,6 +443,24 @@ impl Satellite {
             }
             End::Lost => Ok(Linked::Ended { welcomed }),
             End::Late => Err(Error::Timeout("no welcome from the core")),
+        }
+    }
+
+    /// The household's word (`welcome.wake`, `intent.wake_word`): listened for when the device hears
+    /// its microphone and was allowed `audio.capture` (W7).
+    fn listen_for(&self, session: &Session<'_>, token: &str, setting: wire::WakeSetting) {
+        let allowed = self.shared.allows(protocol::AUDIO_CAPTURE);
+        match &session.audio.words {
+            Some(words) if allowed => {
+                let fetch = Fetch {
+                    http: session.http.clone(),
+                    core: self.core.clone(),
+                    device_id: self.manifest.device().id().to_owned(),
+                    token: token.to_owned(),
+                };
+                words.ask(setting, fetch);
+            }
+            _ => debug!("a wake word without a microphone allowed: ignored"),
         }
     }
 
@@ -576,13 +619,25 @@ impl SatelliteBuilder {
         self
     }
 
-    /// The device's wake word, heard in the [`source`](Self::source) on the device: the microphone
-    /// goes to the core from the end of the word until the core puts it back to sleep. Without one,
-    /// only [`Observer::wake`] (a button, a touch) wakes it, or the core right after a question it
-    /// asked aloud. `nestor_satellite::detectors` (feature `wake`) has one.
+    /// What hears the household's wake word in the [`source`](Self::source) on the device: the
+    /// microphone goes to the core from the end of the word until the core puts it back to sleep.
+    /// The word, its variants and sensitivity are the ones the core gives (`welcome.wake`,
+    /// `intent.wake_word`): by the household's model when `engines` has an engine for its format,
+    /// else by keyword spotting; the satellite reports which in `observation.wake_word`. Without
+    /// engines, only [`Observer::wake`] (a button, a touch) wakes it, or the core right after a
+    /// question it asked aloud. `nestor_satellite::detectors::KeywordEngine` (feature `wake`) spots
+    /// any word.
     #[cfg(feature = "voice")]
-    pub fn wake_word(mut self, word: impl WakeWord) -> Self {
-        self.satellite.voice.word = Some(Box::new(word));
+    pub fn wake_engines(mut self, engines: WakeEngines) -> Self {
+        self.satellite.voice.engines = Some(engines);
+        self
+    }
+
+    /// The word listened for until the core gives the household's (before pairing, or without a
+    /// core that gives one): [`WakeSetting::new`](wire::WakeSetting::new).
+    #[cfg(feature = "voice")]
+    pub fn wake_word(mut self, word: wire::WakeSetting) -> Self {
+        self.satellite.voice.word = Some(word);
         self
     }
 
@@ -720,6 +775,12 @@ impl SatelliteBuilder {
         let satellite = &mut self.satellite;
         satellite.core = base_url(&satellite.core)?;
         satellite.voice.check()?;
+        #[cfg(feature = "voice")]
+        {
+            // The core's wake word models, kept by digest next to the token.
+            let tokens = satellite.tokens.path();
+            satellite.voice.models = tokens.parent().unwrap_or(std::path::Path::new(".")).join("wake-models");
+        }
         let given = self.given();
         let satellite = &mut self.satellite;
         for (capability, provided) in given {
@@ -1052,6 +1113,7 @@ mod tests {
             room: "entree".into(),
             capabilities: BTreeSet::from([IDENTIFY.to_owned()]),
             voice: true,
+            wake: None,
         });
         assert!(matches!(
             observer.person_detected(1, 0.9),
