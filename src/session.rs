@@ -6,9 +6,7 @@
 //! what the core sends. It only ever connects out; [`crate::sessions`] keeps the rules of when.
 
 use std::sync::Arc;
-use std::time::Duration;
 
-use reqwest::StatusCode;
 use rtc::rtp_transceiver::rtp_sender::{RTCPFeedback, RTCRtpCodec, RTCRtpCodecParameters, RtpCodecKind};
 use serde_json::json;
 use tokio::task::JoinSet;
@@ -18,13 +16,9 @@ use webrtc::peer_connection::{MediaEngine, PeerConnection, RTCPeerConnectionStat
 
 use crate::error::{Error, Result};
 use crate::media::{self, Played};
-use crate::pairing::success;
 use crate::sessions::{Connect, Means, MediaLink, Still, Stop};
-use crate::voice::{Answer, Audio, Events, Signals, gathered, local_track, log_end, opus_codec, peer};
+use crate::voice::{Audio, Events, Signals, gathered, local_track, log_end, opus_codec, peer};
 use crate::wire::MediaOpen;
-
-/// How long the core may take to answer an offer.
-const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What the sessions of `link` film and call with (see [`Audio::media`]).
 pub(crate) fn means(audio: &Audio, link: &MediaLink, films: bool, calls: bool) -> Means {
@@ -118,21 +112,10 @@ impl Connection {
 
         let offer = gathered(peer, signals, self.audio.gathering_timeout).await?;
         trace!(sdp = %offer, "media offer");
-        let response = self
-            .link
-            .http
-            .post(format!("{}/satellites/{device}/media", self.link.core))
-            .bearer_auth(&self.link.token)
-            .timeout(ANSWER_TIMEOUT)
-            .json(&json!({"session": opening.session, "sdp": offer, "type": "offer"}))
-            .send()
-            .await?;
-        if response.status() == StatusCode::UNAUTHORIZED {
-            return Err(Error::TokenRefused);
-        }
-        let answer: Answer = success(response).await?.json().await?;
-        trace!(sdp = %answer.sdp, "media answer");
-        peer.set_remote_description(RTCSessionDescription::answer(answer.sdp)?).await?;
+        let answer =
+            self.link.offer("media", json!({"session": opening.session, "sdp": offer, "type": "offer"})).await?;
+        trace!(sdp = %answer, "media answer");
+        peer.set_remote_description(RTCSessionDescription::answer(answer)?).await?;
 
         loop {
             tokio::select! {
@@ -184,36 +167,27 @@ async fn film(
     sender: Arc<dyn webrtc::rtp_transceiver::RtpSender>,
 ) -> Result<()> {
     use rtc::media::Sample;
-    use webrtc::media_stream::Track;
 
-    let payload_type = sender
-        .get_parameters()
-        .await?
-        .rtp_parameters
-        .codecs
-        .first()
-        .map(|codec| codec.payload_type)
-        .ok_or(Error::Link("no video codec negotiated"))?;
-    let ssrc = *track.ssrcs().await.first().ok_or(Error::Link("the video track has no SSRC"))?;
-    let mut encoder = Some(crate::video::Vp8::new());
+    let (ssrc, payload_type) = media::negotiated(&track, sender.as_ref()).await?;
+    let mut encoder = crate::video::Vp8::new();
     let mut last: Option<std::time::Instant> = None;
     loop {
         images.changed().await.map_err(|_| Error::Video("the camera stopped".into()))?;
         let Some(image) = images.borrow_and_update().clone() else { continue };
-        let Some(mut working) = encoder.take() else { break Ok(()) };
-        let (working, encoded) = tokio::task::spawn_blocking(move || {
-            let encoded = working.encode(&image);
-            (working, encoded)
+        // Encoding takes milliseconds: off the runtime's workers, the encoder lent and given back.
+        let encoded;
+        (encoder, encoded) = tokio::task::spawn_blocking(move || {
+            let encoded = encoder.encode(&image);
+            (encoder, encoded)
         })
         .await
         .map_err(|e| Error::Video(e.to_string()))?;
-        encoder = Some(working);
         let encoded = encoded?;
         if encoded.is_empty() {
             continue; // skipped by the rate control
         }
         let now = std::time::Instant::now();
-        let duration = last.map_or(Duration::from_millis(33), |last| now - last);
+        let duration = last.map_or(std::time::Duration::from_millis(33), |last| now - last);
         last = Some(now);
         let sample = Sample { data: encoded.into(), duration, ..Sample::new(now) };
         track.sample_writer(ssrc, payload_type).write_sample(&sample).await?;

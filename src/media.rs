@@ -66,12 +66,8 @@ impl Decoder {
     }
 }
 
-/// Sends the source to the core until it fails or the task is aborted.
-pub(crate) async fn send(
-    mut source: impl AudioSource,
-    track: Arc<TrackLocalStaticSample>,
-    sender: Arc<dyn RtpSender>,
-) -> Result<()> {
+/// What the samples of `track` are written with: its SSRC, and the payload type `sender` negotiated.
+pub(crate) async fn negotiated(track: &TrackLocalStaticSample, sender: &dyn RtpSender) -> Result<(u32, u8)> {
     let payload_type = sender
         .get_parameters()
         .await?
@@ -79,8 +75,18 @@ pub(crate) async fn send(
         .codecs
         .first()
         .map(|codec| codec.payload_type)
-        .ok_or(Error::Link("no audio codec negotiated"))?;
-    let ssrc = *track.ssrcs().await.first().ok_or(Error::Link("the audio track has no SSRC"))?;
+        .ok_or(Error::Link("no codec negotiated"))?;
+    let ssrc = *track.ssrcs().await.first().ok_or(Error::Link("the track has no SSRC"))?;
+    Ok((ssrc, payload_type))
+}
+
+/// Sends the source to the core until it fails or the task is aborted.
+pub(crate) async fn send(
+    mut source: impl AudioSource,
+    track: Arc<TrackLocalStaticSample>,
+    sender: Arc<dyn RtpSender>,
+) -> Result<()> {
+    let (ssrc, payload_type) = negotiated(&track, sender.as_ref()).await?;
     let rate = source.sample_rate();
     let mut encoder = Encoder::new(rate)?;
     let started = Instant::now();
