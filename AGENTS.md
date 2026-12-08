@@ -23,7 +23,9 @@ Features: none by default (pairing, the WebSocket link, intents, observations, t
 WebRTC audio (`webrtc`, `rtc`, `opus`), the bundled voice and calls; `audio` adds cpal devices on top of
 `voice`; `video` adds the camera on top of `voice` (`vp8-encoder` and `jpeg-encoder`, pure Rust,
 `linuxvideo` on Linux); `wake` adds the detectors on top of `voice` (`sherpa-onnx`, whose build script
-downloads its prebuilt static library from GitHub, and `earshot`, pure Rust); `cli` is the command, on
+downloads its prebuilt static library from GitHub; its default keyword spotting model is fetched at
+run time, checked against its pinned size and SHA-256 and unpacked with `bzip2` and `tar`, pure Rust,
+words spelled with `unicode-normalization`; `earshot`, pure Rust); `cli` is the command, on
 top of `audio`, `video` and `wake`. Nothing of `voice` may leak into the default build. Add dependencies with `cargo add`,
 pin them to a full version, and commit `Cargo.lock`.
 
@@ -44,9 +46,12 @@ src/
 ├── text.rs       TextDisplay: where the assistant's words are shown (text.display)
 ├── update.rs     Updater: the driver's own software, reported and installed on request (device.update)
 ├── sessions.rs   MediaSessions: rules M1-M3, M5, M6 of media sessions (every build), VoiceHold, MediaIndicator
-├── wake.rs       Gate: rules W1-W6 of waking, between the microphone and the audio (feature `voice`);
-│                 WakeWord and VoiceActivity ports
-├── detectors.rs  KeywordWakeWord (sherpa-onnx) and EarshotVad (feature `wake`)
+├── wake.rs       Gate: rules W1-W7 of waking, between the microphone and the audio (feature `voice`);
+│                 WakeWord, WakeWordEngine and VoiceActivity ports, WakeEngines (registry by format)
+├── words.rs      the household's wake word (W7): welcome.wake and intent.wake_word applied, the model
+│                 fetched, checked and kept by digest, observation.wake_word (feature `voice`)
+├── detectors.rs  KeywordEngine and KeywordWakeWord (sherpa-onnx keyword spotting, default model fetched
+│                 once, KeywordTuning), EarshotVad (feature `wake`)
 ├── session.rs    the WebRTC connection of one session: VP8 video, a call both ways (feature `voice`)
 ├── camera.rs     Camera trait, Frame, TestPattern, V4l2Camera on Linux (feature `video`)
 ├── video.rs      CameraFeed (on only while used), VP8 and JPEG encoding (feature `video`)
@@ -72,7 +77,7 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    is only used by the conformance test, as the published `nestor-home` package (`.nestor-version`).
 2. **Refreshing the schemas.** `schemas/` is a copy of the schemas of the `nestor-home` release in
    `.nestor-version`. The standard itself is https://nestorhome.dev/docs/satellites/protocol/ (rules N1,
-   P1-P8, I1-I3, L1-L5, T1-T4, U1-U3, A1-A4, M1-M7). To refresh:
+   P1-P8, I1-I3, L1-L5, T1-T4, U1-U3, A1-A4, M1-M7, W1-W7). To refresh:
    `uvx --from nestor-home=="$(cat .nestor-version)" nestor satellites schemas --out schemas/`, then adapt
    `protocol.rs`/`wire.rs` until `cargo test` passes. Every message the SDK sends is validated
    against these schemas, and the decoder must refuse what they refuse.
@@ -124,10 +129,19 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    nothing is sent, the voice hung up during a call and offered again after, a still picture as
    `media.snapshot` of the intent, no listening port (a test scans `src/`), a warning when a plain link is not allowed to film.
    The camera is on only while a session or a picture uses it.
-15. **Waking keeps W1 to W6 in the SDK** (`wake.rs`), whatever the driver does: asleep, only silence
+15. **Waking keeps W1 to W7 in the SDK** (`wake.rs`), whatever the driver does: asleep, only silence
    goes out; awake from the word or `Observer::wake` until `intent.sleep` (any reason), `cancel()` or
    the loss of the link or the audio; `intent.listen` only within 3 s of the core's voice, confirmed by
-   `observation.wake {by: listen}`. There is no continuous microphone, and no mute. The microphone is
+   `observation.wake {by: listen}`. The word, its variants and its sensitivity are the household's,
+   as the core last gave them (W7, `words.rs`): a model is fetched only for a format `WakeEngines`
+   has an engine for, only from the core, with the token, checked (size and SHA-256) before it is
+   kept or loaded, and when it cannot be used the same word and variants are heard by keyword
+   spotting; `observation.wake_word` says what hears it, truthfully. Keyword spotting is not
+   transcription: the decoder searches only the spelled word and variants. The sensitivity maps to
+   sherpa-onnx's boost (`0.5 + s`) and threshold (`0.45 - 0.4 s`), the same formula in every Nestor
+   SDK (`KeywordTuning`): change it only with the others. Spelling drops accents (NFD), upper-cases
+   and cuts longest piece first from `tokens.txt`. Detection stays on the device. There is no continuous
+   microphone, and no mute. The microphone is
    read for the satellite's whole life by `Gate::run`, opened again with a growing delay when it
    fails (cpal's `Microphone` fails its reads once unplugged), its detectors on a thread of their
    own, never on the runtime's workers; the voice reads the gate, a call taps the whole microphone.
@@ -183,3 +197,6 @@ reading the server's changelog). Against a local checkout of the server, set
   server's own suite (`tests/conformance.rs`).
 - A real microphone, speaker, camera or Raspberry Pi is not exercised by the tests: say so when it
   matters. `V4l2Camera` is only type-checked for Linux.
+- Keyword spotting runs for real once: the default model is fetched (17.6 MB, kept in the system's
+  temporary folder) and spots "Nestor" in the bundled clip "I can't reach Nestor right now"; the
+  household's word against a fake core uses noting engines (`tests/wake_word.rs`).

@@ -20,8 +20,8 @@
 //!
 //! Features: `voice` (WebRTC audio with your own [`AudioSource`]/[`AudioSink`], the microphone sent
 //! only while the device is awake, and calls a person opens through the device), `audio` (the
-//! machine's microphone and speaker through cpal, with `voice`), `wake` (a wake word and voice
-//! activity heard on the device, with `voice`), `video` (a [`camera::Camera`] filmed in the sessions
+//! machine's microphone and speaker through cpal, with `voice`), `wake` (the household's wake word
+//! and voice activity heard on the device, with `voice`), `video` (a [`camera::Camera`] filmed in the sessions
 //! a person opens, and still pictures), `cli` (the `nestor-satellite` command).
 
 #[cfg(feature = "voice")]
@@ -59,6 +59,8 @@ mod voice;
 #[cfg(feature = "voice")]
 pub mod wake;
 pub mod wire;
+#[cfg(feature = "voice")]
+mod words;
 
 #[cfg(feature = "voice")]
 pub use audio::{AudioError, AudioSink, AudioSource, RecordingSink, SilenceSource, ToneSource};
@@ -71,10 +73,12 @@ pub use pairing::{Display, Enroller, TokenStore, Voice};
 pub use protocol::{
     AUDIO_CAPTURE, AUDIO_PLAYBACK, Behavior, Capability, Device, EXPRESSION, EnrollmentMethod, Expression, HEAD_MOTION,
     IDENTIFY, MEDIA_INDICATOR, Manifest, PERSON_DETECTION, PROTOCOL, PairingMethod, ProtocolError, SPEECH_ACTIVITY,
-    SleepReason, Software, TEXT_DISPLAY, TEXT_INPUT, UPDATE, VIDEO_CAPTURE, WakeBy, Waking,
+    SleepReason, Software, TEXT_DISPLAY, TEXT_INPUT, UPDATE, VIDEO_CAPTURE, WakeBy, WakeEngine, Waking,
 };
 pub use sessions::MediaIndicator;
 pub use text::TextDisplay;
 pub use update::{Restart, UpdateError, Updater};
 #[cfg(feature = "voice")]
-pub use wake::{Detection, VoiceActivity, WakeWord};
+pub use wake::{
+    Detection, ModelFile, VoiceActivity, WakeEngines, WakeWord, WakeWordEngine, WakeWordError, WakeWordSpec,
+};

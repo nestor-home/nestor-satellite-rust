@@ -45,4 +45,13 @@ wake-not-allowed = Réveillé, mais Nestor ne prend pas le micro de cet appareil
 wake-in-call = Pas réveillé : un appel a le micro.
 wake-word-refused = Un mot de réveil entendu que Nestor ne peut pas recevoir ({ $error }) : ignoré.
 wake-detection-failed = La détection du mot de réveil ou de la voix a planté : cet appareil ne se réveille plus qu'à la main.
-no-trigger = Rien ne réveille cet appareil : son micro ne part vers Nestor que juste après une question posée à voix haute par Nestor. Donnez-lui un mot de réveil (--wake-word) ou appuyez sur Entrée pour parler (--enter-to-talk).
+wake-word-applied = Mot de réveil « { $word } », entendu par { $engine ->
+        [model] son modèle entraîné
+        [keywords] repérage de mots-clés
+       *[none] rien : réveil à la main seulement
+    }.
+wake-word-degraded = Mot de réveil « { $word } », entendu par { $engine ->
+        [model] son modèle entraîné
+        [keywords] repérage de mots-clés
+       *[none] rien : réveil à la main seulement
+    } ({ $error }).

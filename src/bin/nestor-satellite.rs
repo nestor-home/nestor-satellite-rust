@@ -4,13 +4,15 @@
 //!     nestor-satellite run --core http://nestor.local:8471 --room salon
 //!     NESTOR_PAIRING_URI=nestor+http://nestor.local:8471/?code=K7QF2M9X nestor-satellite run --room salon
 //!     nestor-satellite run --core http://nestor.local:8471 --room bureau --text-only
-//!     nestor-satellite run --core http://nestor.local:8471 --room salon --wake-word "hey jarvis" --wake-model kws/
+//!     nestor-satellite run --core http://nestor.local:8471 --room salon --wake-word "Nestor" --wake-variants "Nester"
 //!     nestor-satellite run --core http://nestor.local:8471 --room bureau --enter-to-talk
 //!
-//! Its microphone goes to Nestor only once woken: by its word with `--wake-word` (a sherpa-onnx
-//! keyword spotting model in `--wake-model`), or by Enter with `--enter-to-talk` (an empty line wakes
-//! it, another cuts it off); with neither, only right after a question Nestor asks aloud. Nestor puts
-//! it back to sleep once it has answered.
+//! Its microphone goes to Nestor only once woken: by the household's word, heard on the device, or by
+//! Enter with `--enter-to-talk` (an empty line wakes it, another cuts it off), or right after a
+//! question Nestor asks aloud. Nestor puts it back to sleep once it has answered. The word, its
+//! variants and its sensitivity are the ones Nestor gives, heard by keyword spotting (a sherpa-onnx
+//! model fetched once into `~/.cache/nestor-satellite`, or the folder given with `--keywords-model`);
+//! `--wake-word`, `--wake-variants` and `--wake-sensitivity` apply until Nestor gives its own.
 //!
 //! With `--camera` (a V4L2 device such as /dev/video0 on Linux, or `test-pattern`), the people allowed
 //! to can also watch through it from Nestor, and with the microphone and speaker call through it.
@@ -26,11 +28,12 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use nestor_satellite::camera::{Camera, TestPattern};
-use nestor_satellite::detectors::{EarshotVad, KeywordWakeWord};
+use nestor_satellite::detectors::{EarshotVad, KeywordEngine};
 use nestor_satellite::devices::{Microphone, Speaker, device_names};
+use nestor_satellite::wire::{DEFAULT_WAKE_SENSITIVITY, WakeSetting};
 use nestor_satellite::{
     Device, Enrollment, EnrollmentCode, Error, IDENTIFY, Language, Manifest, Observer, PairingUri, Satellite,
-    TEXT_INPUT, TokenStore, Waking,
+    TEXT_INPUT, TokenStore, WakeEngines, Waking,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -85,17 +88,20 @@ struct Run {
     #[arg(long)]
     text: bool,
     /// Talk in writing only: no microphone, no speaker, no WebRTC.
-    #[arg(long, conflicts_with_all = ["text", "test_audio", "input_device", "output_device", "ice_servers", "wake_word", "enter_to_talk"])]
+    #[arg(long, conflicts_with_all = ["text", "test_audio", "input_device", "output_device", "ice_servers", "wake_word", "wake_variants", "wake_sensitivity", "keywords_model", "enter_to_talk"])]
     text_only: bool,
-    /// Wake on this word, heard on the device (e.g. "hey jarvis"), with the model of --wake-model.
-    #[arg(long, requires = "wake_model")]
+    /// Wake on this word (e.g. "Nestor") until Nestor gives the household's.
+    #[arg(long, conflicts_with = "test_audio")]
     wake_word: Option<String>,
-    /// The folder of a sherpa-onnx keyword spotting model (sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01).
-    #[arg(long, requires = "wake_word")]
-    wake_model: Option<PathBuf>,
-    /// How sure of each piece of the word, from 0 to 1 (default 0.25).
-    #[arg(long, requires = "wake_word")]
-    wake_threshold: Option<f32>,
+    /// Other spellings of --wake-word that wake it too, separated by commas (e.g. "Nester,Nestore").
+    #[arg(long, requires = "wake_word", value_delimiter = ',')]
+    wake_variants: Vec<String>,
+    /// How easily --wake-word wakes it, from 0 to 1 (default 0.5; higher: fewer misses, more false wakes).
+    #[arg(long, requires = "wake_word", value_parser = sensitivity)]
+    wake_sensitivity: Option<f64>,
+    /// The folder of a sherpa-onnx keyword spotting model, instead of the default one fetched once.
+    #[arg(long, conflicts_with = "test_audio")]
+    keywords_model: Option<PathBuf>,
     /// An empty line on stdin wakes it, another cuts it off.
     #[arg(long)]
     enter_to_talk: bool,
@@ -118,6 +124,14 @@ struct Run {
     /// Log more, down to each step of the link (`RUST_LOG` takes precedence).
     #[arg(short, long)]
     verbose: bool,
+}
+
+/// A sensitivity, from 0 to 1.
+fn sensitivity(value: &str) -> Result<f64, String> {
+    match value.parse::<f64>() {
+        Ok(sensitivity) if (0.0..=1.0).contains(&sensitivity) => Ok(sensitivity),
+        _ => Err(format!("{value} is not a number from 0 to 1")),
+    }
 }
 
 fn default_id() -> String {
@@ -148,9 +162,6 @@ async fn main() -> ExitCode {
             init_logging(run.verbose);
             let language = run.language.unwrap_or_else(Language::from_env);
             let talking = run.enter_to_talk;
-            if !run.text_only && run.wake_word.is_none() && !talking {
-                tracing::warn!("{}", language.sentence("no-trigger"));
-            }
             let satellite = match satellite(run, language) {
                 Ok(satellite) => satellite,
                 Err(error) => return fail(&error),
@@ -197,21 +208,38 @@ fn satellite(run: Run, language: Language) -> Result<Satellite, String> {
     if !run.text_only {
         builder = builder.ice_servers(run.ice_servers);
         builder = if run.test_audio {
+            // A steady tone: no word to hear in it, woken by Enter or by Nestor only.
             builder.test_audio()
         } else {
             let microphone = run.input_device.map_or_else(Microphone::new, Microphone::named);
             let speaker = run.output_device.map_or_else(Speaker::new, Speaker::named);
-            builder.source(microphone).sink(speaker)
+            let keywords = match run.keywords_model {
+                Some(folder) => KeywordEngine::with_model(folder),
+                None => KeywordEngine::new(cache_dir()),
+            };
+            let engines = WakeEngines::new().keywords(keywords);
+            builder = builder.source(microphone).sink(speaker).wake_engines(engines).vad(EarshotVad::default());
+            if let Some(word) = run.wake_word {
+                let sensitivity = run.wake_sensitivity.unwrap_or(DEFAULT_WAKE_SENSITIVITY);
+                let variants = run.wake_variants.iter().map(|variant| variant.trim()).filter(|v| !v.is_empty());
+                let word = WakeSetting::new(word, variants, sensitivity).map_err(|error| error.to_string())?;
+                builder = builder.wake_word(word);
+            }
+            builder
         };
-        if let (Some(word), Some(model)) = (run.wake_word, run.wake_model) {
-            let word = KeywordWakeWord::new(model, &word, run.wake_threshold).map_err(|e| e.to_string())?;
-            builder = builder.wake_word(word).vad(EarshotVad::default());
-        }
     }
     if let Some(camera) = run.camera {
         builder = builder.camera(camera_named(&camera)?);
     }
     builder.build().map_err(|error: Error| language.describe(&error))
+}
+
+/// Where the default keyword spotting model is kept: `$XDG_CACHE_HOME/nestor-satellite`, else
+/// `~/.cache/nestor-satellite`.
+fn cache_dir() -> PathBuf {
+    let home = || std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache"));
+    let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(home).unwrap_or_else(|| ".".into());
+    cache.join("nestor-satellite")
 }
 
 /// The camera `name` designates: `test-pattern`, or a V4L2 device on Linux.

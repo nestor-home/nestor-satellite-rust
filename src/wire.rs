@@ -1,8 +1,9 @@
 //! Messages on the link: one JSON envelope `{"type", "id", "at", "payload"}` per WebSocket text frame.
 //!
-//! The satellite sends `hello` first, then `ack`s, observations (`observation.wake` and
-//! `observation.wake.cancelled` included), typed text, `update.status` and `media.snapshot`; the core
-//! sends `welcome` and `intent.*` (`intent.media.*`, `intent.listen` and `intent.sleep` included).
+//! The satellite sends `hello` first, then `ack`s, observations (`observation.wake`,
+//! `observation.wake.cancelled` and `observation.wake_word` included), typed text, `update.status`
+//! and `media.snapshot`; the core sends `welcome` and `intent.*` (`intent.media.*`, `intent.listen`,
+//! `intent.sleep` and `intent.wake_word` included).
 //! Decoding is as strict as the server's: exactly the four envelope keys,
 //! an id of 1 to 64 characters, an ISO 8601 time, and a payload without unknown fields. A message
 //! *type* this SDK does not know is not an error, though ([`Message::Unknown`]): a newer core does
@@ -12,10 +13,10 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::protocol::{Behavior, Expression, Manifest, ProtocolError, SleepReason, WakeBy};
+use crate::protocol::{Behavior, Expression, Manifest, ProtocolError, SleepReason, WakeBy, WakeEngine};
 
 /// `hello`: the first message of a link, the device's manifest and its token.
 pub const HELLO: &str = "hello";
@@ -31,6 +32,9 @@ pub const SPEECH_ACTIVITY: &str = "observation.speech.activity";
 pub const WAKE: &str = "observation.wake";
 /// `observation.wake.cancelled`: a person cut the device off while it was awake.
 pub const WAKE_CANCELLED: &str = "observation.wake.cancelled";
+/// `observation.wake_word`: what listens for the household's word, once a word or model given is
+/// applied.
+pub const WAKE_WORD: &str = "observation.wake_word";
 /// `update.status`: where the device's own software stands.
 pub const UPDATE_STATUS: &str = "update.status";
 /// `media.snapshot`: a still picture the core asked for.
@@ -59,6 +63,8 @@ pub const INTENT_MEDIA_SNAPSHOT: &str = "intent.media.snapshot";
 pub const INTENT_LISTEN: &str = "intent.listen";
 /// `intent.sleep`: back to sleep, only silence goes out.
 pub const INTENT_SLEEP: &str = "intent.sleep";
+/// `intent.wake_word`: the household's wake word or its model changed.
+pub const INTENT_WAKE_WORD: &str = "intent.wake_word";
 
 /// At most this many characters typed in one `input.text`.
 pub const MAX_INPUT_TEXT: usize = 4_000;
@@ -70,6 +76,12 @@ pub const MAX_SESSION_ID: usize = 64;
 pub const MAX_MEDIA_S: u32 = 3_600;
 /// At most this many characters in a wake word.
 pub const MAX_WAKE_WORD: usize = 64;
+/// At most this many characters in why a wake word model could not be used.
+pub const MAX_WAKE_ERROR: usize = 500;
+/// At most this many written variants of the household's wake word.
+pub const MAX_WAKE_VARIANTS: usize = 10;
+/// The sensitivity of a wake word when none is given: the middle.
+pub const DEFAULT_WAKE_SENSITIVITY: f64 = 0.5;
 /// At most this many characters of base64 in a `media.snapshot`: about 3 MB of JPEG.
 pub const MAX_SNAPSHOT: usize = 4_000_000;
 
@@ -132,10 +144,7 @@ pub fn speech_activity(active: bool) -> Value {
 /// `observation.wake {by: word, word, score}`: the device heard its `word` (1 to 64 characters), as
 /// sure as `score` (0 to 1), and woke (W2, W3).
 pub fn wake_word(word: &str, score: f64) -> Result<Value, ProtocolError> {
-    let length = word.chars().count();
-    if !(1..=MAX_WAKE_WORD).contains(&length) {
-        return Err(ProtocolError::new(format!("a wake word has 1 to {MAX_WAKE_WORD} characters, not {length}")));
-    }
+    checked_word(word)?;
     Ok(envelope(WAKE, json!({ "by": WakeBy::Word.as_str(), "word": word, "score": unit(score)? })))
 }
 
@@ -147,6 +156,27 @@ pub fn wake_manual() -> Value {
 /// `observation.wake {by: listen}`: the device took the core's `intent.listen` (W5).
 pub fn wake_listen() -> Value {
     envelope(WAKE, json!({ "by": WakeBy::Listen.as_str() }))
+}
+
+/// `observation.wake_word {word, engine, error}`: what listens for `word` now, and why the model given
+/// could not be used (`error`, cut to 500 characters; `None` when nothing went wrong).
+pub fn wake_word_engine(word: &str, engine: WakeEngine, error: Option<&str>) -> Result<Value, ProtocolError> {
+    checked_word(word)?;
+    let error = error.map(|error| {
+        let error = error.trim();
+        let error = if error.is_empty() { "unknown error" } else { error };
+        error.chars().take(MAX_WAKE_ERROR).collect::<String>()
+    });
+    Ok(envelope(WAKE_WORD, json!({ "word": word, "engine": engine.as_str(), "error": error })))
+}
+
+fn checked_word(word: &str) -> Result<(), ProtocolError> {
+    let length = word.chars().count();
+    if (1..=MAX_WAKE_WORD).contains(&length) {
+        Ok(())
+    } else {
+        Err(ProtocolError::new(format!("a wake word has 1 to {MAX_WAKE_WORD} characters, not {length}")))
+    }
 }
 
 /// `observation.wake.cancelled {}`: a person cut the device off while it was awake (W4).
@@ -188,7 +218,7 @@ fn checked_version(version: &str) -> Result<&str, ProtocolError> {
 }
 
 /// The core's answer to `hello`: where the device is and what it was allowed to do.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Welcome {
     /// The paired device id.
@@ -201,6 +231,103 @@ pub struct Welcome {
     /// only serves the calls a person opens.
     #[serde(default = "talks")]
     pub voice: bool,
+    /// The household's wake word, and its model when it has one: given when `audio.capture` is
+    /// allowed.
+    #[serde(default, deserialize_with = "present")]
+    pub wake: Option<WakeSetting>,
+}
+
+/// A field that may be missing, never `null`.
+fn present<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<WakeSetting>, D::Error> {
+    WakeSetting::deserialize(deserializer).map(Some)
+}
+
+/// A field that may be `null`, never missing.
+fn nullable<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<WakeModel>, D::Error> {
+    Option::deserialize(deserializer)
+}
+
+/// The household's wake word (`welcome.wake`, `intent.wake_word`): one for every satellite.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WakeSetting {
+    /// The word as people say it, 1 to 64 characters.
+    pub word: String,
+    /// Other spellings that should wake the device too ("Ritchie"), 0 to 10, each 1 to 64 characters.
+    pub variants: Vec<String>,
+    /// From 0 to 1: higher wakes more easily (and more often by mistake).
+    pub sensitivity: f64,
+    /// A model trained elsewhere for the word, fetched from the core; `None`: keyword spotting.
+    #[serde(deserialize_with = "nullable")]
+    pub model: Option<WakeModel>,
+}
+
+/// A wake word model the core holds (`GET /satellites/{device_id}/wake-model/{sha256}`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WakeModel {
+    /// What reads it, as declared when it was uploaded (`livekit-v2`): a device fetches it only with
+    /// an engine for this format.
+    pub format: String,
+    /// Its SHA-256, 64 lowercase hexadecimal digits: checked before it is used.
+    pub sha256: String,
+    /// Its size in bytes.
+    pub size: u64,
+}
+
+impl WakeSetting {
+    /// A word given on the device, without a model: refused as the schemas refuse it.
+    pub fn new(
+        word: impl Into<String>,
+        variants: impl IntoIterator<Item = impl Into<String>>,
+        sensitivity: f64,
+    ) -> Result<Self, ProtocolError> {
+        let setting = Self {
+            word: word.into(),
+            variants: variants.into_iter().map(Into::into).collect(),
+            sensitivity,
+            model: None,
+        };
+        setting.check("wake word")?;
+        Ok(setting)
+    }
+
+    /// Refused as the schemas refuse it.
+    fn check(&self, message_type: &str) -> Result<(), ProtocolError> {
+        let refused = |what: String| ProtocolError::new(format!("{message_type}: {what}"));
+        checked_word(&self.word).map_err(|e| refused(e.to_string()))?;
+        if self.variants.len() > MAX_WAKE_VARIANTS {
+            return Err(refused(format!("at most {MAX_WAKE_VARIANTS} variants")));
+        }
+        for (at, variant) in self.variants.iter().enumerate() {
+            checked_word(variant).map_err(|e| refused(format!("variant: {e}")))?;
+            if self.variants[..at].contains(variant) {
+                return Err(refused(format!("the variant {variant:?} is given twice")));
+            }
+        }
+        unit(self.sensitivity).map_err(|e| refused(format!("sensitivity: {e}")))?;
+        if let Some(model) = &self.model {
+            let hex = model.sha256.len() == 64 && model.sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+            if !hex {
+                return Err(refused("model.sha256 is 64 lowercase hex digits".into()));
+            }
+            if model.size == 0 {
+                return Err(refused("model.size is at least 1".into()));
+            }
+            if !format_name(&model.format) {
+                return Err(refused(format!("model.format {:?} is not a format name", model.format)));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `^[a-z0-9][a-z0-9._-]{0,63}$`: lowercase letters and digits, then dots, underscores and dashes too.
+fn format_name(format: &str) -> bool {
+    let mut bytes = format.bytes();
+    bytes.next().is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && format.len() <= 64
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-'))
 }
 
 fn talks() -> bool {
@@ -240,6 +367,8 @@ pub enum Intent {
     Media(MediaIntent),
     /// Listen for an answer, or go back to sleep.
     Wake(WakeIntent),
+    /// The household's wake word or its model changed.
+    WakeWord(WakeSetting),
 }
 
 /// What the core asks of the device's microphone (rules W4, W5).
@@ -344,7 +473,13 @@ pub fn decode(data: Value) -> Result<Received, ProtocolError> {
         }
     };
     let message = match message_type.as_str() {
-        WELCOME => Message::Welcome(payload_of(&message_type, payload)?),
+        WELCOME => {
+            let welcome: Welcome = payload_of(&message_type, payload)?;
+            if let Some(wake) = &welcome.wake {
+                wake.check("welcome.wake")?;
+            }
+            Message::Welcome(welcome)
+        }
         INTENT_BEHAVIOR => {
             let p: BehaviorPayload = payload_of(&message_type, payload)?;
             Message::Intent(Intent::Behavior(p.behavior))
@@ -403,6 +538,11 @@ pub fn decode(data: Value) -> Result<Received, ProtocolError> {
             let p: SleepPayload = payload_of(&message_type, payload)?;
             let reason = serde_json::from_value(p.reason).ok();
             Message::Intent(Intent::Wake(WakeIntent::Sleep(reason)))
+        }
+        INTENT_WAKE_WORD => {
+            let setting: WakeSetting = payload_of(&message_type, payload)?;
+            setting.check(&message_type)?;
+            Message::Intent(Intent::WakeWord(setting))
         }
         _ => Message::Unknown(message_type),
     };
@@ -509,6 +649,7 @@ mod tests {
                 room: "salon".into(),
                 capabilities: BTreeSet::from(["audio.capture".to_owned()]),
                 voice: true,
+                wake: None,
             }),
             "a core that does not say talks"
         );
@@ -573,6 +714,31 @@ mod tests {
             Message::Intent(Intent::Text { text: "Il fait 21 °C.".into(), last: true }),
             "an unprompted message is the last of its turn"
         );
+    }
+
+    #[test]
+    fn the_household_s_wake_word_is_read_and_what_hears_it_is_told() {
+        let model = json!({"format": "livekit-v2", "sha256": "0".repeat(64), "size": 12});
+        let setting = WakeSetting {
+            word: "Nestor".into(),
+            variants: vec!["Nester".into()],
+            sensitivity: 0.7,
+            model: Some(WakeModel { format: "livekit-v2".into(), sha256: "0".repeat(64), size: 12 }),
+        };
+        let payload = json!({"word": "Nestor", "variants": ["Nester"], "sensitivity": 0.7, "model": model});
+        let intent = nestor(&message(INTENT_WAKE_WORD, payload));
+        assert_eq!(intent.message, Message::Intent(Intent::WakeWord(setting)));
+        let wake = json!({"word": "Zoé", "variants": [], "sensitivity": 0.5, "model": null});
+        let welcome =
+            nestor(&message(WELCOME, json!({"device_id": "a", "room": "b", "capabilities": [], "wake": wake})));
+        let Message::Welcome(welcome) = welcome.message else { panic!("a welcome") };
+        assert_eq!(welcome.wake, Some(WakeSetting::new("Zoé", Vec::<String>::new(), 0.5).unwrap()));
+
+        let told = wake_word_engine("Nestor", WakeEngine::Keywords, Some(&"é".repeat(501))).unwrap();
+        assert_eq!(told["payload"]["error"].as_str().unwrap().chars().count(), MAX_WAKE_ERROR);
+        let told = wake_word_engine("Nestor", WakeEngine::Model, None).unwrap();
+        assert_eq!(told["payload"], json!({"word": "Nestor", "engine": "model", "error": null}));
+        assert!(wake_word_engine("", WakeEngine::None, None).is_err());
     }
 
     #[test]

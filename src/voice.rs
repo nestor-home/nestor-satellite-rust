@@ -6,6 +6,7 @@
 //! Offers are sent once ICE gathering is complete (no trickle ICE), so no candidate follows.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -36,14 +37,20 @@ use crate::pairing::success;
 use crate::sessions::{Hear, Means, MediaLink};
 pub(crate) use crate::speech::RecordedVoice;
 pub(crate) use crate::wake::{Gate, Hearing};
-use crate::wake::{VoiceActivity, WakeWord};
+use crate::wake::{VoiceActivity, WakeEngines};
+use crate::wire::WakeSetting;
+pub(crate) use crate::words::{Fetch, Words};
 
 /// What the driver gave to talk aloud and film with, before the satellite runs.
 pub(crate) struct VoiceSetup {
     /// The microphone: the satellite declares `audio.capture`.
     pub(crate) source: Option<Box<dyn AudioSource>>,
-    /// Listens for the device's word in the microphone.
-    pub(crate) word: Option<Box<dyn WakeWord>>,
+    /// Build the detectors of the household's word.
+    pub(crate) engines: Option<WakeEngines>,
+    /// The word listened for until the core gives one.
+    pub(crate) word: Option<WakeSetting>,
+    /// Where the core's wake word models are kept.
+    pub(crate) models: PathBuf,
     /// Tells speech in the microphone: the satellite declares `audio.speech_activity`.
     pub(crate) vad: Option<Box<dyn VoiceActivity>>,
     /// The speaker: the satellite declares `audio.playback`.
@@ -61,7 +68,9 @@ impl Default for VoiceSetup {
     fn default() -> Self {
         Self {
             source: None,
+            engines: None,
             word: None,
+            models: PathBuf::new(),
             vad: None,
             sink: None,
             audible: false,
@@ -93,9 +102,9 @@ impl VoiceSetup {
         self.audible
     }
 
-    /// A wake word or a voice activity detector listens to a microphone: refused without one.
+    /// Wake word engines or a voice activity detector listen to a microphone: refused without one.
     pub(crate) fn check(&self) -> Result<()> {
-        if (self.word.is_some() || self.vad.is_some()) && self.source.is_none() {
+        if (self.engines.is_some() || self.word.is_some() || self.vad.is_some()) && self.source.is_none() {
             return Err(Error::NoMicrophone);
         }
         Ok(())
@@ -109,9 +118,14 @@ impl VoiceSetup {
         sink.start().await?;
         let sink = Arc::new(Mutex::new(sink));
         let voice = self.audible.then(|| Arc::new(RecordedVoice::new(sink.clone(), language)));
-        let hearing = self.source.take().map(|source| Hearing { source, word: self.word.take(), vad: self.vad.take() });
+        let hearing = self.source.take().map(|source| Hearing { source, vad: self.vad.take() });
+        let words = hearing.as_ref().map(|_| {
+            let engines = self.engines.take().unwrap_or_default();
+            Arc::new(Words::new(engines, self.models.clone(), self.word.take(), language))
+        });
         let audio = Audio {
             gate: None,
+            words,
             voice,
             sink,
             #[cfg(feature = "video")]
@@ -128,6 +142,8 @@ impl VoiceSetup {
 pub(crate) struct Audio {
     /// The microphone, between the device and the core (heard by [`Gate::run`]).
     pub(crate) gate: Option<Arc<Gate>>,
+    /// The household's word, listened for with the microphone.
+    pub(crate) words: Option<Arc<Words>>,
     /// The bundled voice, through a real speaker.
     voice: Option<Arc<RecordedVoice>>,
     pub(crate) sink: Arc<Mutex<Box<dyn AudioSink>>>,

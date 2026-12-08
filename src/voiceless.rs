@@ -32,7 +32,7 @@ impl VoiceSetup {
     }
 
     pub(crate) async fn open(&mut self, _language: Language) -> Result<(Audio, Option<Hearing>)> {
-        Ok((Audio { gate: None }, None))
+        Ok((Audio { gate: None, words: None }, None))
     }
 }
 
@@ -40,6 +40,8 @@ impl VoiceSetup {
 pub(crate) struct Audio {
     /// No microphone.
     pub(crate) gate: Option<Arc<Gate>>,
+    /// No word to listen for.
+    pub(crate) words: Option<Arc<Words>>,
 }
 
 impl Audio {
@@ -88,6 +90,28 @@ impl RecordedVoice {
 
 /// No microphone to hear: no value of this type exists.
 pub(crate) enum Hearing {}
+
+/// Where the core's wake word models would be fetched from: nothing fetches them.
+#[allow(dead_code)] // built by the link, read only with `voice`
+pub(crate) struct Fetch {
+    pub(crate) http: reqwest::Client,
+    pub(crate) core: String,
+    pub(crate) device_id: String,
+    pub(crate) token: String,
+}
+
+/// No word to listen for: no value of this type exists.
+pub(crate) enum Words {}
+
+impl Words {
+    pub(crate) fn ask(&self, _setting: crate::wire::WakeSetting, _fetch: Fetch) {
+        match *self {}
+    }
+
+    pub(crate) async fn run(&self, _gate: &Gate, _outlet: &dyn Outlet) {
+        match *self {}
+    }
+}
 
 /// No microphone to wake: no value of this type exists.
 pub(crate) enum Gate {}

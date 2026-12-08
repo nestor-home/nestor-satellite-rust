@@ -19,7 +19,7 @@ use nestor_satellite::protocol::{IDENTIFY, PERSON_DETECTION};
 use nestor_satellite::wire;
 use nestor_satellite::{
     Behavior, Capability, Device, Enrollment, EnrollmentMethod, Expression, Language, Manifest, PairingMethod,
-    Satellite, SleepReason, TokenStore, WakeBy,
+    Satellite, SleepReason, TokenStore, WakeBy, WakeEngine,
 };
 use serde_json::{Value, json};
 
@@ -68,6 +68,8 @@ fn the_sdk_knows_every_value_the_core_may_send() {
     assert_eq!(reasons, enum_of("intent.sleep.json", "reason"));
     let woken_by: Vec<String> = WakeBy::ALL.iter().map(|b| b.as_str().to_owned()).collect();
     assert_eq!(woken_by, enum_of("observation.wake.json", "by"), "and the SDK sends each");
+    let engines: Vec<String> = WakeEngine::ALL.iter().map(|e| e.as_str().to_owned()).collect();
+    assert_eq!(engines, enum_of("observation.wake_word.json", "engine"), "and the SDK reports each");
     let to_satellite: Vec<&str> = schemas
         .values()
         .filter(|s| s["x-direction"] == "to_satellite")
@@ -87,6 +89,7 @@ fn the_sdk_knows_every_value_the_core_may_send() {
             wire::INTENT_SLEEP,
             wire::INTENT_TEXT,
             wire::INTENT_UPDATE,
+            wire::INTENT_WAKE_WORD,
             wire::WELCOME
         ]
     );
@@ -127,6 +130,9 @@ fn what_the_sdk_sends_follows_the_schemas() {
         wire::wake_manual(),
         wire::wake_listen(),
         wire::wake_cancelled(),
+        wire::wake_word_engine("Nestor", WakeEngine::Model, None).unwrap(),
+        wire::wake_word_engine("Zoé", WakeEngine::Keywords, Some(&"x".repeat(600))).unwrap(),
+        wire::wake_word_engine("Nestor", WakeEngine::None, Some("  ")).unwrap(),
         wire::update_status(wire::UpdateState::Current, None).unwrap(),
         wire::update_status(wire::UpdateState::Available, Some("0.6.0")).unwrap(),
         wire::update_status(wire::UpdateState::Installing, Some("0.6.0")).unwrap(),
@@ -166,7 +172,59 @@ fn from_core() -> Vec<Value> {
         json!({"type": "intent.listen", "id": "m-14", "at": at, "payload": {}}),
         json!({"type": "intent.sleep", "id": "m-15", "at": at, "payload": {"reason": "answered"}}),
         json!({"type": "intent.sleep", "id": "m-16", "at": at, "payload": {"reason": "no_speech"}}),
+        json!({"type": "welcome", "id": "m-17", "at": at,
+               "payload": {"device_id": "enceinte-salon", "room": "salon", "capabilities": ["audio.capture"],
+                           "wake": {"word": "Nestor", "variants": [], "sensitivity": 0.5, "model": null}}}),
+        json!({"type": "intent.wake_word", "id": "m-18", "at": at, "payload": wake()}),
+        json!({"type": "intent.wake_word", "id": "m-19", "at": at,
+               "payload": {"word": "Zoé", "variants": ["Zoe"], "sensitivity": 1, "model": null}}),
     ]
+}
+
+fn wake() -> Value {
+    let model = json!({"format": "livekit-v2", "sha256": "a".repeat(64), "size": 1_000_000});
+    json!({"word": "Nestor", "variants": ["Nester", "Nestore"], "sensitivity": 0.0, "model": model})
+}
+
+#[test]
+fn the_sdk_refuses_a_wake_word_the_schemas_refuse() {
+    type Breakage = (&'static str, fn(&mut Value));
+    let breakages: [Breakage; 17] = [
+        ("an empty word", |w| w["word"] = json!("")),
+        ("a word too long", |w| w["word"] = json!("é".repeat(65))),
+        ("no variants key", |w| drop(w.as_object_mut().unwrap().remove("variants"))),
+        ("an empty variant", |w| w["variants"] = json!([""])),
+        ("a variant too long", |w| w["variants"] = json!(["é".repeat(65)])),
+        ("a variant twice", |w| w["variants"] = json!(["Nester", "Nester"])),
+        ("eleven variants", |w| w["variants"] = json!((0..11).map(|i| format!("v{i}")).collect::<Vec<_>>())),
+        ("no sensitivity key", |w| drop(w.as_object_mut().unwrap().remove("sensitivity"))),
+        ("a sensitivity above 1", |w| w["sensitivity"] = json!(1.01)),
+        ("a sensitivity below 0", |w| w["sensitivity"] = json!(-0.1)),
+        ("no model key", |w| drop(w.as_object_mut().unwrap().remove("model"))),
+        ("a digest in capitals", |w| w["model"]["sha256"] = json!("A".repeat(64))),
+        ("a digest too short", |w| w["model"]["sha256"] = json!("a".repeat(63))),
+        ("an empty model", |w| w["model"]["size"] = json!(0)),
+        ("a format in capitals", |w| w["model"]["format"] = json!("LiveKit")),
+        ("a format too long", |w| w["model"]["format"] = json!("a".repeat(65))),
+        ("an unknown model field", |w| w["model"]["extra"] = json!(1)),
+    ];
+    let at = "2026-10-30T12:00:00+00:00";
+    let null_wake = json!({"type": "welcome", "id": "m", "at": at,
+                           "payload": {"device_id": "a", "room": "b", "capabilities": [], "wake": null}});
+    assert!(!validator("welcome.json").is_valid(&null_wake));
+    assert!(wire::decode(null_wake).is_err(), "a wake that is null");
+    for (what, breakage) in breakages {
+        let mut wake = wake();
+        breakage(&mut wake);
+        let intent = json!({"type": "intent.wake_word", "id": "m", "at": at, "payload": wake});
+        let welcome = json!({"type": "welcome", "id": "m", "at": at,
+                             "payload": {"device_id": "a", "room": "b", "capabilities": [], "wake": wake}});
+        for message in [intent, welcome] {
+            let name = format!("{}.json", message["type"].as_str().unwrap());
+            assert!(!validator(&name).is_valid(&message), "{what}: the schema accepts {message}");
+            assert!(wire::decode(message.clone()).is_err(), "{what}: the SDK accepts {message}");
+        }
+    }
 }
 
 #[test]
