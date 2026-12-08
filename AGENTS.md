@@ -53,7 +53,8 @@ src/
 ├── voice.rs      WebRTC audio offered once welcomed, offered again while the link is up (feature `voice`)
 ├── voiceless.rs  `voice` without the feature: nothing to open, no device code said (keeps `cfg` out of the
 │                 link and pairing)
-├── audio.rs      AudioSource / AudioSink traits, SilenceSource / RecordingSink doubles (feature `voice`)
+├── audio.rs      AudioSource / AudioSink traits, SilenceSource / RecordingSink doubles, the one Reframer
+│                 (20 ms frames) and Resampler (feature `voice`)
 ├── media.rs      Opus encode/decode, real-time pacing, WebRTC tracks (feature `voice`)
 ├── speech.rs     RecordedVoice: the device code and a few sentences said with the bundled clips (voice/)
 │                 (feature `voice`)

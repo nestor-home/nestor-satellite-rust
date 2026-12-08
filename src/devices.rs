@@ -16,7 +16,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample, StreamConfig};
 use tracing::{info, warn};
 
-use crate::audio::{AudioError, AudioSink, AudioSource, Frames, OPUS_RATES, SAMPLE_RATE, frame_samples};
+use crate::audio::{AudioError, AudioSink, AudioSource, Frames, OPUS_RATES, Reframer, Resampler, SAMPLE_RATE};
 
 const MIC_CHUNKS: usize = 50; // one second of 20 ms chunks, the freshest kept when nobody reads
 const SPEAKER_BUFFER_S: f64 = 0.5;
@@ -176,11 +176,12 @@ impl AudioSink for Speaker {
     }
 
     async fn write(&mut self, pcm: &[i16]) -> Result<(), AudioError> {
-        let samples: Vec<f32> = pcm.iter().map(|s| f32::from(*s) / 32768.0).collect();
-        let samples = match &mut self.resampler {
-            Some(resampler) => resampler.process(&samples),
-            None => samples,
-        };
+        let mut samples: Vec<f32> = pcm.iter().map(|s| f32::from(*s) / 32768.0).collect();
+        if let Some(resampler) = &mut self.resampler {
+            let mut resampled = Vec::new();
+            resampler.process(&samples, &mut resampled);
+            samples = resampled;
+        }
         let limit = (f64::from(self.device_rate()) * SPEAKER_BUFFER_S) as usize;
         let mut buffer = self.buffer.lock().map_err(|_| AudioError("speaker buffer poisoned".into()))?;
         buffer.extend(samples);
@@ -215,24 +216,30 @@ where
     let channels = usize::from(config.channels.max(1));
     let rate = opus_rate(config.sample_rate);
     let mut resampler = (rate != config.sample_rate).then(|| Resampler::new(config.sample_rate, rate));
-    let chunk = frame_samples(rate);
-    let mut pending: Vec<i16> = Vec::with_capacity(chunk * 2);
+    let mut frames = Reframer::new(rate);
+    // Kept from one callback to the next: the audio thread does not allocate for them.
+    let (mut mono, mut resampled) = (Vec::new(), Vec::new());
     let failed = chunks.clone();
     device
         .build_input_stream(
             config,
             move |data: &[T], _: &cpal::InputCallbackInfo| {
-                let mono: Vec<f32> = data
-                    .chunks(channels)
-                    .map(|frame| frame.iter().map(|s| s.to_sample::<f32>()).sum::<f32>() / frame.len() as f32)
-                    .collect();
-                let mono = match &mut resampler {
-                    Some(resampler) => resampler.process(&mono),
-                    None => mono,
+                mono.clear();
+                mono.extend(
+                    data.chunks(channels)
+                        .map(|frame| frame.iter().map(|s| s.to_sample::<f32>()).sum::<f32>() / frame.len() as f32),
+                );
+                let samples = match &mut resampler {
+                    Some(resampler) => {
+                        resampled.clear();
+                        resampler.process(&mono, &mut resampled);
+                        &resampled
+                    }
+                    None => &mono,
                 };
-                pending.extend(mono.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16));
-                while pending.len() >= chunk {
-                    chunks.push(pending.drain(..chunk).collect());
+                frames.extend(samples.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16));
+                while let Some(frame) = frames.pop() {
+                    chunks.push(frame);
                 }
             },
             move |error: cpal::Error| match error.kind() {
@@ -324,56 +331,9 @@ fn audio_error(error: impl std::fmt::Display) -> AudioError {
     AudioError(error.to_string())
 }
 
-/// A linear resampler for a mono stream cut in chunks of any length.
-pub(crate) struct Resampler {
-    step: f64,
-    position: f64,
-    previous: f32,
-    to: u32,
-}
-
-impl Resampler {
-    pub(crate) fn new(from: u32, to: u32) -> Self {
-        Self { step: f64::from(from) / f64::from(to), position: 1.0, previous: 0.0, to }
-    }
-
-    /// Positions count from the previous chunk's last sample (0) to this chunk's last (`len`).
-    pub(crate) fn process(&mut self, input: &[f32]) -> Vec<f32> {
-        let mut out = Vec::with_capacity((input.len() as f64 / self.step) as usize + 1);
-        let end = input.len() as f64;
-        while self.position <= end {
-            let index = self.position.floor() as usize;
-            let fraction = (self.position - index as f64) as f32;
-            let a = if index == 0 { self.previous } else { input[index - 1] };
-            let b = input.get(index).copied().unwrap_or(a);
-            out.push(a + (b - a) * fraction);
-            self.position += self.step;
-        }
-        self.position -= end;
-        if let Some(last) = input.last() {
-            self.previous = *last;
-        }
-        out
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn resampling_keeps_the_duration_across_chunks() {
-        let mut resampler = Resampler::new(44_100, 48_000);
-        let produced: usize = (0..100).map(|_| resampler.process(&[0.5; 441]).len()).sum();
-        assert!((produced as i64 - 48_000).abs() <= 1, "{produced}");
-    }
-
-    #[test]
-    fn resampling_interpolates_between_samples() {
-        let mut up = Resampler::new(1, 2);
-        assert_eq!(up.process(&[1.0, 3.0]), [1.0, 2.0, 3.0]);
-        assert_eq!(up.process(&[5.0]), [4.0, 5.0]);
-    }
 
     #[test]
     fn a_device_at_an_opus_rate_is_not_resampled() {

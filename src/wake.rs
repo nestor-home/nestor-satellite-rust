@@ -40,12 +40,11 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 use tracing::{error, info, warn};
 
-use crate::audio::{AudioError, AudioSource, FRAME, Frames, bounded_push, frame_samples};
+use crate::audio::{AudioError, AudioSource, FRAME, Frames, Reframer, Resampler, bounded_push, frame_samples};
 use crate::client::{Backoff, Outlet};
 use crate::error::Result;
 use crate::i18n::Language;
 use crate::protocol::{AUDIO_CAPTURE, SPEECH_ACTIVITY, Waking};
-use crate::speech::resample;
 use crate::wire::{self, WakeIntent};
 
 /// W5: how recently the core's voice must have been played for `intent.listen` to open.
@@ -240,7 +239,6 @@ impl Gate {
     pub(crate) async fn run(self: &Arc<Self>, hearing: Hearing, mut backoff: Backoff) -> Result<()> {
         let Hearing { mut source, word, vad } = hearing;
         let mut listener = Listener::start(self.clone(), Detectors { word, vad })?;
-        let mut buffer = Vec::new();
         loop {
             let mut heard = false;
             let failure = match source.start().await {
@@ -248,30 +246,22 @@ impl Gate {
                 Ok(()) => {
                     let rate = source.sample_rate();
                     self.sample_rate.store(rate, Ordering::SeqCst);
-                    let frame = frame_samples(rate);
+                    let mut frames = Reframer::new(rate);
                     {
                         let mut state = self.state();
                         state.open = true;
                         state.forget();
                     }
-                    buffer.clear();
-                    let ended = loop {
+                    let ended = 'open: loop {
                         tokio::select! {
                             read = source.read() => match read {
                                 Ok(pcm) => {
                                     heard = true; // a later failure starts over from the shortest delay
-                                    let detected = if buffer.is_empty() && pcm.len() == frame {
-                                        listener.hear(pcm, rate).await
-                                    } else {
-                                        buffer.extend_from_slice(&pcm);
-                                        let mut detected = Ok(());
-                                        while detected.is_ok() && buffer.len() >= frame {
-                                            detected = listener.hear(buffer.drain(..frame).collect(), rate).await;
+                                    frames.push(pcm);
+                                    while let Some(frame) = frames.pop() {
+                                        if let Err(error) = listener.hear(frame, rate).await {
+                                            break 'open Err(error);
                                         }
-                                        detected
-                                    };
-                                    if let Err(error) = detected {
-                                        break Err(error);
                                     }
                                 }
                                 Err(error) => break Ok(Some(error)),
@@ -305,7 +295,7 @@ impl Gate {
     /// rate it is open at now.
     pub(crate) fn reader(self: &Arc<Self>) -> Reader {
         self.state().readers += 1;
-        Reader { gate: self.clone(), rate: self.rate() }
+        Reader { gate: self.clone(), rate: AtRate::new(self.rate()) }
     }
 
     /// The microphone whole, for a call a person opened: the voice stepped aside, nothing is listened
@@ -315,7 +305,7 @@ impl Gate {
         let mut state = self.state();
         state.tap = Some(frames.clone());
         self.turn(state, Waking::Asleep);
-        Tap { gate: self.clone(), frames, rate: self.rate() }
+        Tap { gate: self.clone(), frames, rate: AtRate::new(self.rate()) }
     }
 
     /// A manual action (W2): whether it is awake now.
@@ -549,8 +539,7 @@ impl Listener {
 /// Dropped, the connection ended: asleep (W4).
 pub(crate) struct Reader {
     gate: Arc<Gate>,
-    /// The rate the connection encodes at, whatever the microphone opens at later.
-    rate: u32,
+    rate: AtRate,
 }
 
 impl Drop for Reader {
@@ -566,7 +555,7 @@ impl Drop for Reader {
 #[async_trait]
 impl AudioSource for Reader {
     fn sample_rate(&self) -> u32 {
-        self.rate
+        self.rate.rate
     }
 
     async fn read(&mut self) -> Result<Vec<i16>, AudioError> {
@@ -578,14 +567,14 @@ impl AudioSource for Reader {
             {
                 let mut state = gate.state();
                 if state.waking == Waking::Asleep {
-                    return Ok(vec![0; frame_samples(self.rate)]); // W1
+                    return Ok(vec![0; frame_samples(self.rate.rate)]); // W1
                 }
                 // Behind real time: silence is skipped, down to what speech detection cannot tell yet (W3).
                 while state.pending.len() > ONSET && state.pending.front().is_some_and(|f| f.speech == Some(false)) {
                     state.pending.pop_front();
                 }
                 if let Some(frame) = state.pending.pop_front() {
-                    return Ok(at(frame.pcm, frame.rate, self.rate));
+                    return Ok(self.rate.of(frame.pcm, frame.rate));
                 }
             }
             arrived.await;
@@ -597,8 +586,7 @@ impl AudioSource for Reader {
 pub(crate) struct Tap {
     gate: Arc<Gate>,
     frames: Arc<Frames>,
-    /// The rate the call encodes at, whatever the microphone opens at later.
-    rate: u32,
+    rate: AtRate,
 }
 
 impl Drop for Tap {
@@ -612,18 +600,30 @@ impl Drop for Tap {
 #[async_trait]
 impl AudioSource for Tap {
     fn sample_rate(&self) -> u32 {
-        self.rate
+        self.rate.rate
     }
 
     async fn read(&mut self) -> Result<Vec<i16>, AudioError> {
-        Ok(at(self.frames.next().await?, self.gate.rate(), self.rate))
+        let pcm = self.frames.next().await?;
+        Ok(self.rate.of(pcm, self.gate.rate()))
     }
 }
 
-/// `pcm` heard at `from`, at the rate `to` of a connection that began before the microphone opened
-/// again at another rate.
-fn at(pcm: Vec<i16>, from: u32, to: u32) -> Vec<i16> {
-    if from == to { pcm } else { resample(&pcm, from, to) }
+/// The rate a connection encodes at, whatever the microphone opens at later.
+struct AtRate {
+    rate: u32,
+    resampler: Option<Resampler>,
+}
+
+impl AtRate {
+    fn new(rate: u32) -> Self {
+        Self { rate, resampler: None }
+    }
+
+    /// `pcm` heard at `from`, at this rate.
+    fn of(&mut self, pcm: Vec<i16>, from: u32) -> Vec<i16> {
+        if from == self.rate { pcm } else { Resampler::kept(&mut self.resampler, from, self.rate).pcm(&pcm) }
+    }
 }
 
 #[cfg(test)]
@@ -821,7 +821,8 @@ mod tests {
         assert_eq!(reader.sample_rate(), 48_000);
         assert!(setup.gate.wake());
         setup.say(&[7]).await;
-        assert_eq!(reader.read().await.unwrap(), vec![7; 960], "20 ms at 48 kHz, still");
+        let frame = reader.read().await.unwrap();
+        assert!(frame.len().abs_diff(960) <= 2 && frame.iter().all(|&sample| sample == 7), "20 ms at 48 kHz, still");
     }
 
     #[tokio::test]

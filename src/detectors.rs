@@ -21,10 +21,10 @@ use std::time::Duration;
 use sherpa_onnx::{KeywordSpotter, KeywordSpotterConfig, OnlineStream};
 use thiserror::Error;
 
-use crate::speech::resample;
+use crate::audio::Resampler;
 use crate::wake::{Detection, VoiceActivity, WakeWord};
 
-/// The rate both detectors read.
+/// The rate Earshot reads.
 const RATE: u32 = 16_000;
 /// What Earshot reads at a time: 16 ms at 16 kHz.
 const EARSHOT_CHUNK: usize = 256;
@@ -148,14 +148,30 @@ pub struct EarshotVad {
     detector: Box<earshot::Detector>,
     threshold: f32,
     /// Earshot reads 16 ms at a time: what is left of the frames until then.
-    waiting: Vec<i16>,
+    waiting: Vec<f32>,
+    /// From a rate that is not a multiple of 16 kHz, carried from one frame to the next.
+    resampler: Option<Resampler>,
     speech: bool,
 }
 
 impl EarshotVad {
     /// Speech from a score of `threshold`, from 0 to 1.
     pub fn with_threshold(threshold: f32) -> Self {
-        Self { detector: Box::default(), threshold, waiting: Vec::new(), speech: false }
+        Self { detector: Box::default(), threshold, waiting: Vec::new(), resampler: None, speech: false }
+    }
+
+    /// `pcm` at 16 kHz, added to what waits: averaged down from a multiple of it (48 kHz), resampled
+    /// otherwise.
+    fn down(&mut self, pcm: &[i16], sample_rate: u32) {
+        if sample_rate.is_multiple_of(RATE) {
+            let step = (sample_rate / RATE) as usize;
+            self.waiting.extend(pcm.chunks(step).map(|group| {
+                group.iter().map(|&sample| f32::from(sample)).sum::<f32>() / (group.len() as f32 * 32_768.0)
+            }));
+            return;
+        }
+        let samples: Vec<f32> = pcm.iter().map(|&sample| f32::from(sample) / 32_768.0).collect();
+        Resampler::kept(&mut self.resampler, sample_rate, RATE).process(&samples, &mut self.waiting);
     }
 }
 
@@ -168,10 +184,10 @@ impl Default for EarshotVad {
 
 impl VoiceActivity for EarshotVad {
     fn speech(&mut self, pcm: &[i16], sample_rate: u32) -> bool {
-        down(pcm, sample_rate, &mut self.waiting);
+        self.down(pcm, sample_rate);
         let (chunks, _) = self.waiting.as_chunks::<EARSHOT_CHUNK>();
         for chunk in chunks {
-            self.speech = self.detector.predict_i16(chunk) >= self.threshold;
+            self.speech = self.detector.predict_f32(chunk) >= self.threshold;
         }
         let read = chunks.len() * EARSHOT_CHUNK;
         self.waiting.drain(..read);
@@ -181,27 +197,30 @@ impl VoiceActivity for EarshotVad {
     fn reset(&mut self) {
         self.detector.reset();
         self.waiting.clear();
+        self.resampler = None;
         self.speech = false;
-    }
-}
-
-/// `pcm` at 16 kHz, added to `into`: averaged down from a multiple of it (48 kHz), resampled
-/// otherwise.
-fn down(pcm: &[i16], sample_rate: u32, into: &mut Vec<i16>) {
-    if sample_rate.is_multiple_of(RATE) {
-        let step = (sample_rate / RATE) as usize;
-        into.extend(
-            pcm.chunks(step)
-                .map(|group| (group.iter().map(|&s| i32::from(s)).sum::<i32>() / group.len() as i32) as i16),
-        );
-    } else {
-        into.extend(resample(pcm, sample_rate, RATE));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn earshot_hears_a_recorded_voice_at_every_opus_rate_and_not_the_silence_around_it() {
+        let (clip_rate, voice) =
+            crate::speech::decode(include_bytes!("../voice/en/i-can-t-reach-nestor-right-now.wav")).unwrap();
+        for rate in crate::audio::OPUS_RATES {
+            let frame = crate::audio::frame_samples(rate);
+            let voice = Resampler::new(clip_rate, rate).pcm(&voice);
+            let mut vad = EarshotVad::default();
+            let mut heard = |pcm: &[i16]| pcm.chunks(frame).map(|pcm| vad.speech(pcm, rate)).collect::<Vec<_>>();
+            let before = heard(&vec![0; frame * 25]);
+            let during = heard(&voice);
+            assert!(!before.contains(&true), "{rate} Hz: half a second of silence");
+            assert!(during.iter().filter(|&&speech| speech).count() * 2 > during.len(), "{rate} Hz: {during:?}");
+        }
+    }
 
     #[test]
     fn a_word_is_cut_in_the_model_s_pieces_longest_first() {
