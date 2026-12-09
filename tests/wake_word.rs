@@ -221,6 +221,18 @@ async fn a_device_without_engines_reports_that_nothing_hears_the_word() {
 }
 
 #[tokio::test]
+async fn a_device_without_engines_given_a_model_says_which_format_it_cannot_read() {
+    let (url, core) =
+        FakeCore { wake: Some(wake("Nestor", Some(model("livekit-v2")))), ..Default::default() }.serve().await;
+    let (_dir, tokens) = paired(&url);
+    let satellite = builder(&url, &tokens).build().unwrap();
+    satellite.run_until(wait_for(|| !reported(&core).is_empty())).await.unwrap();
+    let error = r#"no engine for wake word models of format "livekit-v2""#;
+    assert_eq!(reported(&core), [json!({"word": "Nestor", "engine": "none", "error": error})]);
+    assert!(core.model_fetches.lock().unwrap().is_empty(), "never fetched");
+}
+
+#[tokio::test]
 async fn a_device_not_allowed_its_microphone_ignores_the_word() {
     let script = vec![support::envelope("intent.wake_word", "i-1", wake("Richie", None))];
     let core = FakeCore { script, withheld: vec!["audio.capture"], ..Default::default() };
