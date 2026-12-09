@@ -67,6 +67,8 @@ fn the_binary_passes_the_servers_conformance_suite_as_a_speaker() {
         "PASS  opens no media connection unless asked (M1)",
         "PASS  sends its microphone in a call (M1)",
         "PASS  ends the session when told (M2)",
+        "PASS  gathers its WebRTC candidates with the servers the core gave it last, with its own credentials (R1)",
+        "PASS  makes its voice again with the servers of intent.ice while it rests (R1)",
     ] {
         assert!(report.lines().any(|line| line == check), "{check}: not run\n{report}");
     }
@@ -84,8 +86,10 @@ fn the_binary_passes_the_servers_conformance_suite_as_a_camera_that_takes_calls(
         "PASS  sends its camera's video in the session (M1)",
         "PASS  sends its microphone in a call (M1)",
         "PASS  ends the session when told (M2)",
-        "PASS  ends the session by itself after 3 s (M2)",
+        "PASS  ends the session by itself after 8 s (M2)",
         "PASS  sends a still picture when asked",
+        "PASS  gathers its WebRTC candidates with the servers the core gave it last, with its own credentials (R1)",
+        "PASS  makes its voice again with the servers of intent.ice while it rests (R1)",
     ] {
         assert!(report.lines().any(|line| line == check), "{check}: not run\n{report}");
     }

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nestorhome.dev/schemas/satellite/1/intent.ice.json",
-  "title": "The ICE servers to use from now on: every new WebRTC connection takes the last ones received, a connection already up keeps its own (R1). Sent when they change, and halfway through their credentials' life.",
+  "title": "The ICE servers to use from now on: every new WebRTC connection takes the last ones received; a connection already up keeps its own, but the voice is made again with them as soon as the device is asleep and nothing engages it, never during a conversation (R1). Sent when they change, and halfway through their credentials' life.",
   "x-protocol": "nestor.satellite/1",
   "x-direction": "to_satellite",
   "type": "object",
@@ -52,14 +52,6 @@
               "urls"
             ],
             "additionalProperties": false,
-            "dependentRequired": {
-              "username": [
-                "credential"
-              ],
-              "credential": [
-                "username"
-              ]
-            },
             "if": {
               "properties": {
                 "urls": {
@@ -67,16 +59,19 @@
                     "pattern": "^turns?:"
                   }
                 }
-              },
-              "required": [
-                "urls"
-              ]
+              }
             },
             "then": {
               "required": [
                 "username",
                 "credential"
               ]
+            },
+            "else": {
+              "properties": {
+                "username": false,
+                "credential": false
+              }
             }
           },
           "minItems": 0,
