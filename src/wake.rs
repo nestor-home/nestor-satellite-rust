@@ -231,6 +231,9 @@ struct State {
     word: Option<Option<Box<dyn WakeWord>>>,
     /// What the word's delay keeps, in frames.
     lookback: usize,
+    /// How many times it fell asleep or woke: the body hears the last turn, whatever order two
+    /// threads tell it in.
+    turns: u64,
 }
 
 impl State {
@@ -250,6 +253,7 @@ impl State {
             return false;
         }
         self.waking = waking;
+        self.turns += 1;
         match waking {
             Waking::Asleep => self.forget(),
             Waking::Awake => self.pending.clear(),
@@ -260,7 +264,8 @@ impl State {
 
 /// A trigger, as it turned out.
 enum Trigger {
-    Woke,
+    /// Awake, at this turn.
+    Woke(u64),
     /// A call has the microphone.
     InCall,
     /// The microphone is not open (it failed: the log says so).
@@ -309,6 +314,7 @@ impl Gate {
     }
 
     /// Asleep or awake.
+    #[cfg(test)]
     pub(crate) fn waking(&self) -> Waking {
         self.state().waking
     }
@@ -422,7 +428,7 @@ impl Gate {
     /// asleep and just played the core's voice, confirmed by `observation.wake` (`by: listen`).
     pub(crate) fn handle(&self, intent: WakeIntent) {
         match intent {
-            WakeIntent::Sleep(_) => self.sleep(),
+            WakeIntent::Sleep => self.sleep(),
             WakeIntent::Listen => {
                 let state = self.state();
                 let just_played = state.played_at.is_some_and(|at| at.elapsed() <= LISTEN_AFTER);
@@ -524,14 +530,14 @@ impl Gate {
         }
         state.set(Waking::Awake);
         state.pending.extend(backlog);
-        Trigger::Woke
+        Trigger::Woke(state.turns)
     }
 
     /// What a trigger leads to, once the state is let go.
     fn settle(&self, trigger: Trigger) -> bool {
         match trigger {
-            Trigger::Woke => {
-                self.changed(Waking::Awake);
+            Trigger::Woke(turn) => {
+                self.changed(Waking::Awake, turn);
                 return true;
             }
             Trigger::InCall => warn!("{}", self.language.say("wake-in-call", &[])),
@@ -575,17 +581,18 @@ impl Gate {
     /// it).
     fn turn(&self, mut state: MutexGuard<'_, State>, waking: Waking) -> bool {
         let turned = state.set(waking);
+        let turn = state.turns;
         drop(state);
         if turned {
-            self.changed(waking);
+            self.changed(waking, turn);
         }
         turned
     }
 
-    fn changed(&self, state: Waking) {
+    fn changed(&self, state: Waking, turn: u64) {
         self.arrived.notify_waiters();
         info!("{}", self.language.say("waking", &[("state", state.as_str().into())]));
-        self.outlet.changed(state);
+        self.outlet.changed(state, turn);
     }
 }
 
@@ -752,7 +759,7 @@ mod tests {
         fn unreachable(&self) {
             self.unreachable.fetch_add(1, Ordering::SeqCst);
         }
-        fn changed(&self, state: Waking) {
+        fn changed(&self, state: Waking, _turn: u64) {
             self.shown.lock().unwrap().push(state);
         }
     }
@@ -878,7 +885,7 @@ mod tests {
         assert_eq!(read(&mut reader, 4).await, [8, 99, 10, 11], "W3: from the word's delay, at once");
         setup.say(&[99, 12]).await;
         assert_eq!(setup.link.sent().len(), 1, "W4: the word said again while awake changes nothing");
-        setup.gate.handle(WakeIntent::Sleep(None));
+        setup.gate.handle(WakeIntent::Sleep);
         assert_eq!(read(&mut reader, 1).await, [0], "any intent.sleep puts it to sleep");
         assert_eq!(*setup.link.shown.lock().unwrap(), [Waking::Awake, Waking::Asleep]);
     }

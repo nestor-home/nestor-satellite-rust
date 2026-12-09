@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nestorhome.dev/schemas/satellite/1/intent.wake_word.json",
-  "title": "The household's wake word, its variants, its sensitivity or its model changed: listen for it (fetching and checking a model of a format the device supports), then report `observation.wake_word`.",
+  "title": "The household's wake word changed: listen for it as given from now on, and say how (W7). The word and its variants at that sensitivity, with `model` when one was trained for it; the device answers with `observation.wake_word`.",
   "x-protocol": "nestor.satellite/1",
   "x-direction": "to_satellite",
   "type": "object",
@@ -33,23 +33,28 @@
             "minLength": 1,
             "maxLength": 64
           },
+          "minItems": 0,
           "maxItems": 10,
           "uniqueItems": true
         },
         "sensitivity": {
           "type": "number",
-          "minimum": 0,
-          "maximum": 1
+          "minimum": 0.0,
+          "maximum": 1.0
         },
         "model": {
           "type": "object",
           "properties": {
             "format": {
               "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
               "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
             },
             "sha256": {
               "type": "string",
+              "minLength": 64,
+              "maxLength": 64,
               "pattern": "^[0-9a-f]{64}$"
             },
             "size": {

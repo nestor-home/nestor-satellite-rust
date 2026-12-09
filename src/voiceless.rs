@@ -8,7 +8,6 @@ use tokio::sync::mpsc;
 use crate::client::{Backoff, Given, Outlet};
 use crate::error::Result;
 use crate::i18n::Language;
-use crate::protocol::Waking;
 use crate::sessions::{Hear, Means, MediaLink};
 
 /// Nothing to talk aloud with.
@@ -83,6 +82,10 @@ impl RecordedVoice {
         match *self {}
     }
 
+    pub(crate) fn acknowledge(&self) {
+        match *self {}
+    }
+
     pub(crate) async fn hush_code(&self) {
         match *self {}
     }
@@ -126,10 +129,6 @@ impl Gate {
     }
 
     pub(crate) fn stop(&self) {
-        match *self {}
-    }
-
-    pub(crate) fn waking(&self) -> Waking {
         match *self {}
     }
 

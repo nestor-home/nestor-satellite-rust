@@ -1,6 +1,6 @@
 //! What the SDK says aloud by itself, offline, from short recorded clips played through the speaker:
-//! the device code (`device_code.speech`), and a few sentences said whole (Nestor cannot be
-//! reached).
+//! the device code (`device_code.speech`), a few sentences said whole (Nestor cannot be reached), and
+//! the chime of `intent.acknowledge` (`sounds` of the index, in every language).
 //!
 //! The code's sentence is the catalogue's `pairing-code-spoken`. Formatted with a placeholder for the
 //! digits, it splits into pieces of text and digit slots: each piece of text, and each digit, has a
@@ -38,6 +38,7 @@ const AHEAD: Duration = Duration::from_millis(100);
 pub(crate) struct Index {
     pauses_ms: Pauses,
     languages: BTreeMap<String, BTreeMap<String, String>>,
+    sounds: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -54,7 +55,12 @@ pub(crate) enum Step {
     Clip(String),
     /// Silence, in milliseconds.
     Pause(u32),
+    /// A sound, the same in every language: its key in the index's `sounds`.
+    Sound(&'static str),
 }
+
+/// The chime of `intent.acknowledge`.
+pub(crate) const ACKNOWLEDGE: &str = "acknowledge";
 
 macro_rules! embedded {
     ($($path:literal),* $(,)?) => {
@@ -64,6 +70,7 @@ macro_rules! embedded {
 
 /// Every clip of `voice/`, by its path in the index.
 const CLIPS: &[(&str, &[u8])] = embedded!(
+    "acknowledge.wav",
     "en/0.wav",
     "en/1.wav",
     "en/2.wav",
@@ -146,9 +153,18 @@ impl Index {
 
     /// The clip of `text` in `language` (English when it has no clips), as recorded.
     fn clip(&self, language: Language, text: &str) -> Option<&'static [u8]> {
-        let path = self.languages.get(self.voiced(language).tag())?.get(text)?;
-        CLIPS.iter().find(|(embedded, _)| embedded == path).map(|(_, bytes)| *bytes)
+        embedded(self.languages.get(self.voiced(language).tag())?.get(text)?)
     }
+
+    /// The sound `name`.
+    fn sound(&self, name: &str) -> Option<&'static [u8]> {
+        embedded(self.sounds.get(name)?)
+    }
+}
+
+/// The bundled file at `path` in `voice/`.
+fn embedded(path: &str) -> Option<&'static [u8]> {
+    CLIPS.iter().find(|(embedded, _)| *embedded == path).map(|(_, bytes)| *bytes)
 }
 
 /// A piece of the sentence as the index names its clip: without the spaces and punctuation around it.
@@ -232,6 +248,14 @@ impl RecordedVoice {
         }
     }
 
+    /// Play the chime of a quick action that succeeded, unless something is being said: the chime
+    /// never cuts it. Through the sink the core's voice is played into, between two of its packets.
+    pub(crate) fn acknowledge(&self) {
+        if let Some(index) = index().filter(|_| !self.speaking()) {
+            self.start(index, vec![Step::Sound(ACKNOWLEDGE)]);
+        }
+    }
+
     /// Whether something is being said.
     pub(crate) fn speaking(&self) -> bool {
         self.task.lock().ok().is_some_and(|task| task.as_ref().is_some_and(|task| !task.is_finished()))
@@ -294,6 +318,23 @@ impl Turn {
     }
 }
 
+/// The samples of `bytes` (the clip `name`) at `rate`; `None` (logged) when it is missing or does not
+/// decode.
+fn clip(bytes: Option<&[u8]>, name: &str, language: Language, rate: u32) -> Option<Vec<i16>> {
+    match bytes.map(decode) {
+        Some(Ok((clip_rate, pcm))) if clip_rate == rate => Some(pcm),
+        Some(Ok((clip_rate, pcm))) => Some(Resampler::new(clip_rate, rate).pcm(&pcm)),
+        Some(Err(problem)) => {
+            error!(clip = name, problem, "a recorded clip does not decode");
+            None
+        }
+        None => {
+            error!(clip = name, language = language.tag(), "no recorded clip: run scripts/voice.py");
+            None
+        }
+    }
+}
+
 async fn play(
     index: &'static Index,
     language: Language,
@@ -306,22 +347,19 @@ async fn play(
     let started = Instant::now();
     let mut played: u64 = 0;
     for step in steps {
-        let pcm = match step {
-            Step::Pause(ms) => vec![0; (u64::from(rate) * u64::from(ms) / 1000) as usize],
-            Step::Clip(text) => match index.clip(language, &text).map(decode) {
-                Some(Ok((clip_rate, pcm))) if clip_rate == rate => pcm,
-                Some(Ok((clip_rate, pcm))) => Resampler::new(clip_rate, rate).pcm(&pcm),
-                Some(Err(problem)) => {
-                    error!(clip = text, problem, "a recorded clip does not decode");
-                    continue;
-                }
-                None => {
-                    error!(clip = text, language = language.tag(), "no recorded clip: run scripts/voice.py");
-                    continue;
-                }
+        let (pcm, whole) = match step {
+            Step::Pause(ms) => (vec![0; (u64::from(rate) * u64::from(ms) / 1000) as usize], false),
+            Step::Clip(text) => match clip(index.clip(language, &text), &text, language, rate) {
+                Some(pcm) => (pcm, false),
+                None => continue,
+            },
+            // A sound is short: written at once, between two of the core's packets, never cut by one.
+            Step::Sound(name) => match clip(index.sound(name), name, language, rate) {
+                Some(pcm) => (pcm, true),
+                None => continue,
             },
         };
-        for piece in pcm.chunks(chunk) {
+        for piece in pcm.chunks(if whole { pcm.len().max(1) } else { chunk }) {
             let due = started + Duration::from_secs_f64(played as f64 / f64::from(rate));
             if due > Instant::now() + AHEAD {
                 tokio::time::sleep_until(due - AHEAD).await;
@@ -351,7 +389,7 @@ mod tests {
             .iter()
             .filter_map(|s| match s {
                 Step::Clip(text) => Some(text.as_str()),
-                Step::Pause(_) => None,
+                Step::Pause(_) | Step::Sound(_) => None,
             })
             .collect()
     }
@@ -388,6 +426,7 @@ mod tests {
             "sample_rate": 16000,
             "pauses_ms": {"after_text": 1, "between_digits": 2, "after_digits": 3},
             "languages": {"en": {"Pairing code": "en/pairing-code.wav", "1": "en/1.wav"}},
+            "sounds": {},
         }))
         .unwrap();
         assert_eq!(english_only.voiced(Language::Fr), Language::En);
@@ -415,23 +454,59 @@ mod tests {
     #[test]
     fn every_clip_of_the_index_is_embedded_and_every_embedded_clip_is_in_the_index() {
         let index = index().unwrap();
-        let mut listed: Vec<&str> =
-            index.languages.values().flat_map(|clips| clips.values().map(String::as_str)).collect();
+        let mut listed: Vec<&str> = index
+            .languages
+            .values()
+            .flat_map(|clips| clips.values().map(String::as_str))
+            .chain(index.sounds.values().map(String::as_str))
+            .collect();
         let mut embedded: Vec<&str> = CLIPS.iter().map(|(path, _)| *path).collect();
         listed.sort_unstable();
         embedded.sort_unstable();
         assert_eq!(listed, embedded);
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("voice");
-        let mut on_disk: Vec<String> = ["en", "fr"]
+        let mut on_disk: Vec<String> = ["en/", "fr/", ""]
             .iter()
-            .flat_map(|language| {
-                std::fs::read_dir(root.join(language))
+            .flat_map(|folder| {
+                std::fs::read_dir(root.join(folder))
                     .unwrap()
-                    .map(move |entry| format!("{language}/{}", entry.unwrap().file_name().to_string_lossy()))
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .filter(|name| name.ends_with(".wav"))
+                    .map(move |name| format!("{folder}{name}"))
             })
             .collect();
         on_disk.sort_unstable();
         assert_eq!(on_disk, embedded);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quick_action_is_acknowledged_with_a_short_chime() {
+        let recording = RecordingSink::new();
+        let sink: Arc<Mutex<Box<dyn AudioSink>>> = Arc::new(Mutex::new(Box::new(recording.clone())));
+        let speech = RecordedVoice::new(sink, Language::Fr);
+        speech.acknowledge();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let played = recording.played();
+        let seconds = played.len() as f64 / 48_000.0;
+        assert!((0.1..=0.3).contains(&seconds), "{seconds} s");
+        assert!(played.iter().any(|&sample| sample.unsigned_abs() > 1_000), "heard, not silence");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_chime_never_cuts_a_sentence_being_said() {
+        let recording = RecordingSink::new();
+        let sink: Arc<Mutex<Box<dyn AudioSink>>> = Arc::new(Mutex::new(Box::new(recording.clone())));
+        let speech = RecordedVoice::new(sink, Language::En);
+        speech.say(CORE_UNREACHABLE);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        speech.acknowledge();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let said = recording.played().len();
+        let alone = RecordingSink::new();
+        let speech = RecordedVoice::new(Arc::new(Mutex::new(Box::new(alone.clone()))), Language::En);
+        speech.say(CORE_UNREACHABLE);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(said, alone.played().len(), "said whole, and nothing else");
     }
 
     #[test]

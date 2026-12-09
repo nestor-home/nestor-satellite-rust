@@ -18,8 +18,8 @@ use jsonschema::{Registry, Validator};
 use nestor_satellite::protocol::{IDENTIFY, PERSON_DETECTION};
 use nestor_satellite::wire;
 use nestor_satellite::{
-    Behavior, Capability, Device, Enrollment, EnrollmentMethod, Expression, Language, Manifest, PairingMethod,
-    Satellite, SleepReason, TokenStore, WakeBy, WakeEngine,
+    Behavior, Capability, Device, Enrollment, EnrollmentMethod, Expression, Language, Manifest, PairingMethod, Risk,
+    Satellite, TokenStore, Tool, WakeBy, WakeEngine,
 };
 use serde_json::{Value, json};
 
@@ -33,6 +33,10 @@ fn schemas_in(dir: &Path) -> BTreeMap<String, Value> {
             (name, serde_json::from_slice(&fs::read(&path).unwrap()).unwrap())
         })
         .collect()
+}
+
+fn device_of() -> Device {
+    Device::new("robot-salon", "reachy-mini", "salon").unwrap()
 }
 
 fn vendored() -> BTreeMap<String, Value> {
@@ -64,10 +68,10 @@ fn the_sdk_knows_every_value_the_core_may_send() {
     let expressions: Vec<String> = Expression::ALL.iter().map(|e| e.as_str().to_owned()).collect();
     assert_eq!(behaviors, enum_of("intent.behavior.json", "behavior"));
     assert_eq!(expressions, enum_of("intent.expression.json", "expression"));
-    let reasons: Vec<String> = SleepReason::ALL.iter().map(|r| r.as_str().to_owned()).collect();
-    assert_eq!(reasons, enum_of("intent.sleep.json", "reason"));
     let woken_by: Vec<String> = WakeBy::ALL.iter().map(|b| b.as_str().to_owned()).collect();
     assert_eq!(woken_by, enum_of("observation.wake.json", "by"), "and the SDK sends each");
+    let risks: Vec<&str> = Risk::ALL.iter().map(|r| r.as_str()).collect();
+    assert_eq!(json!(risks), schemas["manifest.json"]["properties"]["tools"]["items"]["properties"]["risk"]["enum"]);
     let engines: Vec<String> = WakeEngine::ALL.iter().map(|e| e.as_str().to_owned()).collect();
     assert_eq!(engines, enum_of("observation.wake_word.json", "engine"), "and the SDK reports each");
     let to_satellite: Vec<&str> = schemas
@@ -78,6 +82,7 @@ fn the_sdk_knows_every_value_the_core_may_send() {
     assert_eq!(
         to_satellite,
         [
+            wire::INTENT_ACKNOWLEDGE,
             wire::INTENT_BEAT,
             wire::INTENT_BEHAVIOR,
             wire::INTENT_EXPRESSION,
@@ -88,6 +93,7 @@ fn the_sdk_knows_every_value_the_core_may_send() {
             wire::INTENT_MEDIA_SNAPSHOT,
             wire::INTENT_SLEEP,
             wire::INTENT_TEXT,
+            wire::INTENT_TOOL_CALL,
             wire::INTENT_UPDATE,
             wire::INTENT_WAKE_WORD,
             wire::WELCOME
@@ -118,6 +124,22 @@ fn what_the_sdk_sends_follows_the_schemas() {
         .with_pairing_methods(PairingMethod::ALL)
         .unwrap();
     validator("manifest.json").validate(&manifest.to_json()).unwrap();
+    let parameters = json!({"type": "object", "properties": {"direction": {"enum": ["left", "right"]}}});
+    let look =
+        Tool::new("look_toward", "Turn the head toward a side of the room.", parameters, Risk::Write, |_| async {
+            Ok::<_, String>("done".into())
+        })
+        .unwrap();
+    let robot = Satellite::builder(
+        "http://127.0.0.1:9",
+        Manifest::new(device_of(), [IDENTIFY]).unwrap(),
+        TokenStore::new("unused.json"),
+    )
+    .tool(look)
+    .build()
+    .unwrap();
+    let robot = robot.manifest().to_json();
+    assert_eq!(validator("manifest.json").iter_errors(&robot).map(|e| e.to_string()).collect::<Vec<_>>(), [""; 0]);
     let sent = [
         wire::hello(&manifest, "nst1_x"),
         wire::ack("intent-1"),
@@ -139,6 +161,10 @@ fn what_the_sdk_sends_follows_the_schemas() {
         wire::update_status(wire::UpdateState::Failed, Some("0.6.0")).unwrap(),
         wire::snapshot("intent-1", &[0xff, 0xd8, 0xff, 0xd9]).unwrap(),
         wire::snapshot("intent-1", &[0xff, 0xd8, 0xff]).unwrap(),
+        wire::tool_result("c-1", Ok("")),
+        wire::tool_result("c-1", Ok(&"é".repeat(9_000))),
+        wire::tool_result("c-1", Err("")),
+        wire::tool_result(&"c".repeat(64), Err(&"é".repeat(600))),
     ];
     for message in sent {
         let name = format!("{}.json", message["type"].as_str().unwrap());
@@ -170,7 +196,10 @@ fn from_core() -> Vec<Value> {
         json!({"type": "intent.media.close", "id": "m-12", "at": at, "payload": {"session": "s-1"}}),
         json!({"type": "intent.media.snapshot", "id": "m-13", "at": at, "payload": {}}),
         json!({"type": "intent.listen", "id": "m-14", "at": at, "payload": {}}),
-        json!({"type": "intent.sleep", "id": "m-15", "at": at, "payload": {"reason": "answered"}}),
+        json!({"type": "intent.sleep", "id": "m-15", "at": at, "payload": {"reason": "ended"}}),
+        json!({"type": "intent.tool.call", "id": "m-20", "at": at,
+               "payload": {"call_id": "c-1", "name": "look_toward", "arguments": {"direction": "left"}}}),
+        json!({"type": "intent.acknowledge", "id": "m-21", "at": at, "payload": {}}),
         json!({"type": "intent.sleep", "id": "m-16", "at": at, "payload": {"reason": "no_speech"}}),
         json!({"type": "welcome", "id": "m-17", "at": at,
                "payload": {"device_id": "enceinte-salon", "room": "salon", "capabilities": ["audio.capture"],

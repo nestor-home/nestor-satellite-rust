@@ -9,7 +9,8 @@
 //!
 //! Its microphone goes to Nestor only once woken: by the household's word, heard on the device, or by
 //! Enter with `--enter-to-talk` (an empty line wakes it, another cuts it off), or right after a
-//! question Nestor asks aloud. Nestor puts it back to sleep once it has answered. The word, its
+//! question Nestor asks aloud. Nestor puts it back to sleep once the conversation ends or nothing more is
+//! said to it. A quick action that succeeded is acknowledged with a short chime. The word, its
 //! variants and its sensitivity are the ones Nestor gives, heard by keyword spotting (a sherpa-onnx
 //! model fetched once into `~/.cache/nestor-satellite`, or the folder given with `--keywords-model`);
 //! `--wake-word`, `--wake-variants` and `--wake-sensitivity` apply until Nestor gives its own.
@@ -33,7 +34,7 @@ use nestor_satellite::devices::{Microphone, Speaker, device_names};
 use nestor_satellite::wire::{DEFAULT_WAKE_SENSITIVITY, WakeSetting};
 use nestor_satellite::{
     Device, Enrollment, EnrollmentCode, Error, IDENTIFY, Language, Manifest, Observer, PairingUri, Satellite,
-    TEXT_INPUT, TokenStore, WakeEngines, Waking,
+    TEXT_INPUT, TokenStore, Use, WakeEngines,
 };
 use tracing_subscriber::EnvFilter;
 
@@ -266,7 +267,8 @@ fn follow_stdin(observer: Observer, language: Language, typing: bool, talking: b
             let line = line.trim();
             if talking && (line.is_empty() || !typing) {
                 // Refused, the satellite says why in its log.
-                let toggled = if observer.waking() == Waking::Awake { observer.cancel() } else { observer.wake() };
+                let toggled =
+                    if observer.engaged().contains(&Use::Voice) { observer.cancel() } else { observer.wake() };
                 if let Err(error) = toggled {
                     tracing::warn!("{}", language.describe(&error));
                 }

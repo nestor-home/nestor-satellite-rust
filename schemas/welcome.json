@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nestorhome.dev/schemas/satellite/1/welcome.json",
-  "title": "Answer to `hello`: where the device is and what it was allowed to do; `voice`: the core talks with it, so a",
+  "title": "Answer to `hello`: where the device is and what it was allowed to do; `voice`: the core talks with it, so a device allowed audio offers its voice (A1); without, its audio serves only the calls a person opens (M1).",
   "x-protocol": "nestor.satellite/1",
   "x-direction": "to_satellite",
   "type": "object",
@@ -51,23 +51,28 @@
                 "minLength": 1,
                 "maxLength": 64
               },
+              "minItems": 0,
               "maxItems": 10,
               "uniqueItems": true
             },
             "sensitivity": {
               "type": "number",
-              "minimum": 0,
-              "maximum": 1
+              "minimum": 0.0,
+              "maximum": 1.0
             },
             "model": {
               "type": "object",
               "properties": {
                 "format": {
                   "type": "string",
+                  "minLength": 1,
+                  "maxLength": 64,
                   "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
                 },
                 "sha256": {
                   "type": "string",
+                  "minLength": 64,
+                  "maxLength": 64,
                   "pattern": "^[0-9a-f]{64}$"
                 },
                 "size": {

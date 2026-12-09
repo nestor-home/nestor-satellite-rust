@@ -1,6 +1,6 @@
 //! What the satellite does with each message from the core: hand intents to the body or the text
-//! display and acknowledge them, hand updates, media sessions and the microphone's waking to the
-//! link, take note of the welcome.
+//! display and acknowledge them, hand updates, media sessions, the microphone's waking and tool calls
+//! to the link, take note of the welcome.
 //!
 //! It knows nothing of the transport: a driver with a link of its own can reuse it.
 
@@ -10,7 +10,7 @@ use tracing::{debug, warn};
 
 use crate::body::Body;
 use crate::text::TextDisplay;
-use crate::wire::{self, Intent, MediaIntent, Message, WakeIntent, WakeSetting, Welcome};
+use crate::wire::{self, Intent, MediaIntent, Message, ToolCall, WakeIntent, WakeSetting, Welcome};
 
 /// What the connection has to do after a message.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +51,13 @@ pub enum Outcome {
         reply: String,
         /// The word, and its model when it has one.
         setting: WakeSetting,
+    },
+    /// Send this reply (the `ack`), and carry out the call with the device's tools.
+    ToolCall {
+        /// The `ack`, as JSON text.
+        reply: String,
+        /// The call.
+        call: ToolCall,
     },
 }
 
@@ -99,17 +106,26 @@ impl Dispatcher {
             Message::Intent(Intent::WakeWord(setting)) => {
                 Outcome::WakeWord { reply: wire::ack(&received.id).to_string(), setting }
             }
+            Message::Intent(Intent::ToolCall(call)) => {
+                Outcome::ToolCall { reply: wire::ack(&received.id).to_string(), call }
+            }
             Message::Intent(intent) => {
                 match intent {
                     Intent::Behavior(behavior) => self.body.behavior(behavior),
                     Intent::Expression { expression, intensity } => self.body.expression(expression, intensity),
                     Intent::Beat => self.body.beat(),
                     Intent::Identify => self.body.identify(),
+                    Intent::Acknowledge => self.body.acknowledge(),
                     Intent::Text { text, last } => match &self.text {
                         Some(display) => display.show_text(&text, last),
                         None => debug!("intent.text without a text display: not shown"),
                     },
-                    Intent::Update { .. } | Intent::Media(_) | Intent::Wake(_) | Intent::WakeWord(_) => {} // handled above: the link carries them out
+                    // handled above: the link carries them out
+                    Intent::Update { .. }
+                    | Intent::Media(_)
+                    | Intent::Wake(_)
+                    | Intent::WakeWord(_)
+                    | Intent::ToolCall(_) => {}
                 }
                 Outcome::Reply(wire::ack(&received.id).to_string())
             }
@@ -156,6 +172,9 @@ mod tests {
         fn identify(&self) {
             self.note("identify".into());
         }
+        fn acknowledge(&self) {
+            self.note("acknowledge".into());
+        }
     }
 
     fn setup() -> (Arc<Recorder>, Dispatcher) {
@@ -186,6 +205,7 @@ mod tests {
             dispatcher.handle(&message("intent.beat", json!({}))),
             dispatcher.handle(&message("intent.identify", json!({}))),
             dispatcher.handle(&message("intent.text", json!({"text": "Je regarde.", "final": false}))),
+            dispatcher.handle(&message("intent.acknowledge", json!({}))),
         ];
         for reply in replies {
             let ack = acked(reply);
@@ -203,7 +223,9 @@ mod tests {
                 "heartbeat",
                 "identify",
                 "heartbeat",
-                "text Je regarde. false"
+                "text Je regarde. false",
+                "heartbeat",
+                "acknowledge"
             ]
         );
     }
@@ -242,10 +264,22 @@ mod tests {
         assert_eq!(wake, WakeIntent::Listen);
         assert_eq!(acked(Outcome::Reply(reply))["payload"], json!({"of": "intent-7"}));
         assert!(matches!(
-            dispatcher.handle(&message("intent.sleep", json!({"reason": "answered"}))),
-            Outcome::Wake { wake: WakeIntent::Sleep(Some(_)), .. }
+            dispatcher.handle(&message("intent.sleep", json!({"reason": "ended"}))),
+            Outcome::Wake { wake: WakeIntent::Sleep, .. }
         ));
         assert_eq!(body.calls(), ["heartbeat", "heartbeat"]);
+    }
+
+    #[test]
+    fn a_tool_call_is_acknowledged_and_handed_to_the_link_not_the_body() {
+        let (body, dispatcher) = setup();
+        let asked = json!({"call_id": "c-1", "name": "nod", "arguments": {"times": 2}});
+        let Outcome::ToolCall { reply, call } = dispatcher.handle(&message("intent.tool.call", asked)) else {
+            panic!("not handed to the link");
+        };
+        assert_eq!((call.call_id.as_str(), call.name.as_str(), &call.arguments["times"]), ("c-1", "nod", &json!(2)));
+        assert_eq!(acked(Outcome::Reply(reply))["payload"], json!({"of": "intent-7"}));
+        assert_eq!(body.calls(), ["heartbeat"]);
     }
 
     #[test]

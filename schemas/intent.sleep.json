@@ -23,7 +23,7 @@
       "properties": {
         "reason": {
           "enum": [
-            "answered",
+            "ended",
             "no_speech"
           ]
         }

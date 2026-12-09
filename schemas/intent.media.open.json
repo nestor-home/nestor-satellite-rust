@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nestorhome.dev/schemas/satellite/1/intent.media.open.json",
-  "title": "A person opened a session: offer it at once (`POST /satellites/{device_id}/media`), the camera's video when",
+  "title": "A person opened a session: offer it at once (`POST /satellites/{device_id}/media`), the camera's video when `video`, the microphone and the speaker both ways when `audio` (a call); show it while it lasts, end it at `max_s` at the latest (M1 to M3).",
   "x-protocol": "nestor.satellite/1",
   "x-direction": "to_satellite",
   "type": "object",

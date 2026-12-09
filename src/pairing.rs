@@ -34,11 +34,12 @@ use crate::i18n::{Language, SPOKEN_CODE, digits};
 use crate::protocol::{EnrollmentMethod, Manifest, PairingMethod};
 use crate::voice::RecordedVoice;
 
-/// One device's state for one core, in a JSON file: its token, and the enrollment codes the core
-/// refused (their SHA-256 only), so that a restarted device never sends them again.
+/// One device's state for one core, in a JSON file: its token, the enrollment codes the core
+/// refused (their SHA-256 only), so that a restarted device never sends them again, and the level of
+/// its speaker when it is not the default.
 ///
-/// `{"core": …, "device_id": …, "token": … (once paired), "refused": {"<sha256>": "<reason>"}}`,
-/// readable by its owner only.
+/// `{"core": …, "device_id": …, "token": … (once paired), "refused": {"<sha256>": "<reason>"},
+/// "volume": 0 to 100 (when set)}`, readable by its owner only.
 #[derive(Debug, Clone)]
 pub struct TokenStore {
     path: PathBuf,
@@ -51,7 +52,12 @@ struct Saved {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<String>,
     refused: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    volume: Option<u8>,
 }
+
+/// One read-change-write of a state file at a time in the process (the token, a refusal, the volume).
+static WRITING: Mutex<()> = Mutex::new(());
 
 impl TokenStore {
     /// A store at `path`; a leading `~/` is the user's home.
@@ -77,16 +83,17 @@ impl TokenStore {
 
     /// Keep the token, readable by its owner only (the refused codes stay).
     pub fn save(&self, core: &str, device_id: &str, token: &str) -> io::Result<()> {
-        let mut saved = self.read_or_new(core, device_id);
-        saved.token = Some(token.to_owned());
-        self.write(&saved)
+        self.change(core, device_id, |saved| saved.token = Some(token.to_owned()))
     }
 
     /// Forget the token (nothing to do when there is none). The refused codes stay.
     pub fn forget(&self) -> io::Result<()> {
+        let _writing = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let saved = fs::read(&self.path).ok().and_then(|bytes| serde_json::from_slice::<Saved>(&bytes).ok());
         match saved {
-            Some(saved) if !saved.refused.is_empty() => self.write(&Saved { token: None, ..saved }),
+            Some(saved) if !saved.refused.is_empty() || saved.volume.is_some() => {
+                self.write(&Saved { token: None, ..saved })
+            }
             _ => match fs::remove_file(&self.path) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
                 _ => Ok(()),
@@ -101,8 +108,26 @@ impl TokenStore {
 
     /// Keep that `core` refused `code` for `device_id`, and why: its SHA-256 only, never the code.
     pub fn refuse(&self, core: &str, device_id: &str, code: &EnrollmentCode, reason: &str) -> io::Result<()> {
+        self.change(core, device_id, |saved| drop(saved.refused.insert(code.digest(), reason.to_owned())))
+    }
+
+    /// The level of `device_id`'s speaker (0 to 100) kept for `core`, if one was set.
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))] // the level of a speaker
+    pub(crate) fn volume(&self, core: &str, device_id: &str) -> Option<u8> {
+        self.read(core, device_id)?.volume.map(|level| level.min(100))
+    }
+
+    /// Keep the level of `device_id`'s speaker; the default (100) is not written.
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))] // the level of a speaker
+    pub(crate) fn set_volume(&self, core: &str, device_id: &str, level: u8) -> io::Result<()> {
+        self.change(core, device_id, |saved| saved.volume = (level < 100).then_some(level))
+    }
+
+    /// Change what is kept for this core and device, one change at a time.
+    fn change(&self, core: &str, device_id: &str, change: impl FnOnce(&mut Saved)) -> io::Result<()> {
+        let _writing = WRITING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut saved = self.read_or_new(core, device_id);
-        saved.refused.insert(code.digest(), reason.to_owned());
+        change(&mut saved);
         self.write(&saved)
     }
 
@@ -118,6 +143,7 @@ impl TokenStore {
             device_id: device_id.to_owned(),
             token: None,
             refused: BTreeMap::new(),
+            volume: None,
         })
     }
 
@@ -708,6 +734,18 @@ mod tests {
         assert_eq!(store.refusal("http://core", "a", &other), None);
         let file = fs::read_to_string(store.path()).unwrap();
         assert!(!file.contains("K7QF2M9X") && file.contains(&code.digest()), "{file}");
+    }
+
+    #[test]
+    fn the_speaker_s_level_outlives_a_forgotten_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::new(dir.path().join("state.json"));
+        store.save("http://core", "a", "nst1_secret").unwrap();
+        store.set_volume("http://core", "a", 30).unwrap();
+        store.forget().unwrap();
+        assert_eq!(store.load("http://core", "a"), None);
+        assert_eq!(store.volume("http://core", "a"), Some(30));
+        assert_eq!(store.volume("http://core", "b"), None, "another device's");
     }
 
     #[cfg(unix)]

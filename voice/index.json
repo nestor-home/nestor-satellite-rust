@@ -36,5 +36,8 @@
       "Je répète": "fr/je-repete.wav",
       "Je n'arrive pas à joindre Nestor pour le moment": "fr/je-n-arrive-pas-a-joindre-nestor-pour-le-moment.wav"
     }
+  },
+  "sounds": {
+    "acknowledge": "acknowledge.wav"
   }
 }

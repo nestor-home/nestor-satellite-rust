@@ -36,6 +36,7 @@ pub mod detectors;
 #[cfg(feature = "audio")]
 pub mod devices;
 pub mod dispatch;
+mod engaged;
 mod error;
 pub mod i18n;
 #[cfg(feature = "voice")]
@@ -48,6 +49,7 @@ mod sessions;
 #[cfg(feature = "voice")]
 mod speech;
 pub mod text;
+pub mod tools;
 pub mod update;
 #[cfg(feature = "video")]
 mod video;
@@ -57,6 +59,8 @@ mod voice;
 #[path = "voiceless.rs"]
 mod voice;
 #[cfg(feature = "voice")]
+mod volume;
+#[cfg(feature = "voice")]
 pub mod wake;
 pub mod wire;
 #[cfg(feature = "voice")]
@@ -64,20 +68,23 @@ mod words;
 
 #[cfg(feature = "voice")]
 pub use audio::{AudioError, AudioSink, AudioSource, RecordingSink, SilenceSource, ToneSource};
-pub use body::{Body, NoBody};
+pub use body::{Body, NoBody, Use};
 pub use client::{Backoff, Observer, PAIRING_CODE_ENV, PAIRING_URI_ENV, Satellite, SatelliteBuilder};
 pub use codes::{Enrollment, EnrollmentCode, PairingUri};
 pub use error::{Error, Result};
 pub use i18n::Language;
 pub use pairing::{Display, Enroller, TokenStore, Voice};
 pub use protocol::{
-    AUDIO_CAPTURE, AUDIO_PLAYBACK, Behavior, Capability, Device, EXPRESSION, EnrollmentMethod, Expression, HEAD_MOTION,
-    IDENTIFY, MEDIA_INDICATOR, Manifest, PERSON_DETECTION, PROTOCOL, PairingMethod, ProtocolError, SPEECH_ACTIVITY,
-    SleepReason, Software, TEXT_DISPLAY, TEXT_INPUT, UPDATE, VIDEO_CAPTURE, WakeBy, WakeEngine, Waking,
+    ACKNOWLEDGE, AUDIO_CAPTURE, AUDIO_PLAYBACK, Behavior, Capability, Device, EXPRESSION, EnrollmentMethod, Expression,
+    HEAD_MOTION, IDENTIFY, MEDIA_INDICATOR, Manifest, PERSON_DETECTION, PROTOCOL, PairingMethod, ProtocolError,
+    SPEECH_ACTIVITY, Software, TEXT_DISPLAY, TEXT_INPUT, TOOLS, UPDATE, VIDEO_CAPTURE, WakeBy, WakeEngine,
 };
 pub use sessions::MediaIndicator;
 pub use text::TextDisplay;
+pub use tools::{Risk, Tool, ToolSpec};
 pub use update::{Restart, UpdateError, Updater};
+#[cfg(feature = "voice")]
+pub use volume::{DEFAULT_VOLUME, VOLUME_STEP, Volume};
 #[cfg(feature = "voice")]
 pub use wake::{
     Detection, ModelFile, VoiceActivity, WakeEngines, WakeWord, WakeWordEngine, WakeWordError, WakeWordSpec,

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use futures_util::{Stream, StreamExt};
 use rtc::media::Sample;
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
@@ -113,33 +114,73 @@ pub(crate) async fn play(
     sink: Arc<Mutex<Box<dyn AudioSink>>>,
     played: Played,
 ) -> Result<()> {
-    let mut sink = sink.lock().await;
-    let mut decoder = Decoder::new(sink.sample_rate())?;
-    while let Some(event) = track.poll().await {
-        match event {
-            TrackRemoteEvent::OnRtpPacket(packet) => {
-                if packet.payload.is_empty() {
-                    continue;
+    let packets = futures_util::stream::unfold(track, |track| async move {
+        loop {
+            match track.poll().await? {
+                TrackRemoteEvent::OnRtpPacket(packet) if !packet.payload.is_empty() => {
+                    return Some((packet.payload, track));
                 }
-                match decoder.decode(&packet.payload) {
-                    Ok(pcm) => {
-                        sink.write(pcm).await?;
-                        played(pcm);
-                    }
-                    Err(error) => warn!(%error, "an undecodable audio packet from the core"),
-                }
+                TrackRemoteEvent::OnEnded => return None,
+                _ => {}
             }
-            TrackRemoteEvent::OnEnded => break,
-            _ => {}
+        }
+    });
+    voice(packets, sink, played).await?;
+    debug!("the core's audio track ended");
+    Ok(())
+}
+
+/// Plays the core's Opus `packets` into the sink, taking it for one packet at a time: the device's
+/// own sounds (a chime) fit between two packets, never in the middle of one.
+async fn voice(packets: impl Stream<Item = Bytes>, sink: Arc<Mutex<Box<dyn AudioSink>>>, played: Played) -> Result<()> {
+    let mut decoder = Decoder::new(sink.lock().await.sample_rate())?;
+    let mut packets = std::pin::pin!(packets);
+    while let Some(packet) = packets.next().await {
+        match decoder.decode(&packet) {
+            Ok(pcm) => {
+                sink.lock().await.write(pcm).await?;
+                played(pcm);
+            }
+            Err(error) => warn!(%error, "an undecodable audio packet from the core"),
         }
     }
-    debug!("the core's audio track ended");
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::RecordingSink;
+    use crate::i18n::Language;
+    use crate::speech::RecordedVoice;
+
+    #[tokio::test(start_paused = true)]
+    async fn the_chime_is_heard_between_the_core_s_packets_and_the_voice_goes_on() {
+        // The core speaks a second of silence, a packet every 20 ms; a chime is asked halfway.
+        let mut encoder = Encoder::new(48_000).unwrap();
+        let packets: Vec<Bytes> = (0..50).flat_map(|_| encoder.push(vec![0; 960]).unwrap()).collect();
+        let core = futures_util::stream::iter(packets).then(|packet| async move {
+            tokio::time::sleep(FRAME).await;
+            packet
+        });
+        let recording = RecordingSink::new();
+        let sink: Arc<Mutex<Box<dyn AudioSink>>> = Arc::new(Mutex::new(Box::new(recording.clone())));
+        let speech = RecordedVoice::new(sink.clone(), Language::En);
+        let link = tokio::spawn(voice(core, sink, Arc::new(|_: &[i16]| {})));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        speech.acknowledge();
+        link.await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let played = recording.played();
+        let voice = 50 * 960;
+        let chime = played.len() - voice;
+        assert!(chime > 4_800, "the chime is heard whole: {chime} samples");
+        let loud = |sample: &i16| sample.unsigned_abs() > 1_000;
+        let first = played.iter().position(loud).unwrap();
+        let last = played.iter().rposition(loud).unwrap();
+        assert!(first < voice - 960 * 10, "while the core speaks, not after: sample {first} of {voice}");
+        assert!(last - first < chime, "the chime whole, no packet of the core inside it");
+    }
 
     #[test]
     fn audio_is_cut_in_20_ms_opus_packets_whatever_the_chunks() {

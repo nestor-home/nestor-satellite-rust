@@ -23,7 +23,7 @@ Nestor server.
 Capabilities follow what the satellite is given: a text display declares `text.display`,
 `text_input()` declares `text.input`, a microphone `audio.capture`, a speaker `audio.playback`, a
 voice activity detector `audio.speech_activity`, a camera `video.capture`, a media indicator
-`media.indicator`.
+`media.indicator`, tools or a speaker (its built-in `volume` tool) `device.tools`, and a speaker or `expression.emotion` `device.acknowledge`.
 
 A screen with a keyboard, no WebRTC:
 
@@ -73,8 +73,8 @@ async fn main() -> nestor_satellite::Result<()> {
 The microphone goes to Nestor only while the device is awake; asleep, it sends silence. Something
 wakes it: the household's word, heard on the device, or a person through its program (a button, a
 touch). Nestor
-puts it back to sleep once it has answered, and may keep listening right after a question it asked
-aloud. A device with no trigger never sends its microphone otherwise. Woken while Nestor cannot be
+puts it back to sleep once the conversation ends or nothing more is said to it, and may keep
+listening right after a question it asked aloud. A device with no trigger never sends its microphone otherwise. Woken while Nestor cannot be
 reached, a device with a speaker says so in its own recorded voice and goes back to sleep.
 
 ```rust
@@ -87,7 +87,7 @@ let satellite = Satellite::builder("http://nestor.local:8471", manifest, tokens)
     .wake_engines(WakeEngines::new().keywords(KeywordEngine::new("/var/cache/my-driver"))) // hears the word Nestor gives
     .wake_word(WakeSetting::new("Nestor", ["Nester"], 0.5)?) // until Nestor gives the household's
     .vad(EarshotVad::default()) // audio.speech_activity: says when people speak while it sleeps, sending no sound
-    .body(MyBody) // MyBody::waking(state): asleep or awake, to show it
+    .body(MyBody) // MyBody::engaged(uses): what occupies the device, to show it
     .build()?;
 let button = satellite.observer();
 // from any thread: button.wake() wakes it, button.cancel() cuts it off
@@ -132,6 +132,62 @@ its build script downloads from GitHub for macOS and Linux, x86_64 and arm64. Ea
 Apache-2.0) is pure Rust. `WakeWordEngine`, `WakeWord` and `VoiceActivity` are traits: plug another
 engine in.
 
+What occupies the device is told to the body as one set, each time it changes:
+`Body::engaged(&BTreeSet<Use>)`, with `Use::Voice` (awake), `Call`, `Live` (filmed for a person; a video call is both),
+`Snapshot` (a picture being taken) and `Tool` (a tool running). A robot raises its head while the
+set is not empty and lowers it once it is; `observer.engaged()` reads it from anywhere.
+
+When a quick action a person asked for succeeds, Nestor does not say it: it sends
+`intent.acknowledge`. The SDK calls `Body::acknowledge()` (a nod, a blink) and, with a speaker the
+household allowed, plays a short bundled chime. The satellite declares `device.acknowledge` when it
+can show it (a speaker, or `expression.emotion`); Nestor sends the intent only then, and speaks
+otherwise. The chime never cuts anything: it is skipped while the device's recorded voice speaks or
+a call is open, and otherwise is played whole between two packets of Nestor's voice.
+
+A device can offer tools of its own to the assistant, in the conversations that go through it (at
+most 20). Each has a name, what it does (in English, for the model), the JSON Schema of its
+arguments, a risk (`Risk::Read` or `Risk::Write`) and an async handler; the satellite declares
+`device.tools` and lists them in its manifest:
+
+```rust
+use nestor_satellite::{Risk, Tool};
+use serde_json::json;
+
+let nod = Tool::new(
+    "nod",
+    "Nod the robot's head, a small robot in the room, to agree or greet.",
+    json!({"type": "object", "properties": {"times": {"type": "integer", "minimum": 1, "maximum": 3}}}),
+    Risk::Write,
+    move |arguments| {
+        let robot = robot.clone(); // each call gets its handle to the driver's robot
+        async move {
+            let times = arguments.get("times").and_then(|t| t.as_u64()).unwrap_or(1);
+            robot.nod(times).await.map_err(|e| e.to_string())?; // the driver's own, within its safety limits
+            Ok::<_, String>(format!("nodded {times} times"))
+        }
+    },
+)?;
+let satellite = Satellite::builder(core, manifest, tokens).tool(nod).build()?;
+```
+
+The SDK answers each call once: the handler's text (cut to 8,000 characters), or its error as text
+(cut to 500). Arguments the schema refuses never reach the handler; a tool the device does not have
+("this device has no tool <name>"), refused arguments, a handler that panics, tools the household did
+not allow, or a handler still running after 9 s (Nestor waits 10) answer with an error. A handler
+past its time is not cut: the device stays engaged in `Use::Tool` until it ends.
+
+A device with a speaker (`--features voice`) has one tool built in, `volume`: the assistant turns
+the sound up or down by 15, or sets it from 0 to 100 (`{"change": "set", "level": 40}`). The level
+is a gain on everything the speaker plays (Nestor's voice, a call, the chime, the device code), 100
+by default, and is kept next to the token across restarts. The driver reads and changes it too,
+from hardware buttons for instance; an application tool named `volume` is refused:
+
+```rust
+let satellite = Satellite::builder(core, manifest, tokens).sink(Speaker::new()).build()?;
+let volume = satellite.volume().expect("a speaker"); // a handle, usable while the satellite runs
+volume_up_button.on_press(move || { volume.set(volume.level().saturating_add(15)); });
+```
+
 A camera (`--features video`) is filmed only in a session a person opens in Nestor, and a
 microphone with a speaker also takes calls. The SDK keeps the rules itself: it connects only when its
 link asks, for what it was allowed, ends the session when told, at its time limit or when the link
@@ -173,7 +229,7 @@ nestor-satellite run --core http://nestor.local:8471 --room bureau --enter-to-ta
 
 Building needs Rust 1.91+ and a C compiler; the `voice` feature also needs `cmake`, and on Linux
 the `audio` feature ALSA (`apt install libasound2-dev pkg-config`). The recorded voice that says device
-codes is shared under CC BY 4.0: see [`voice/LICENSE`](voice/LICENSE).
+codes is shared under CC BY 4.0, the chime under CC0: see [`voice/LICENSE`](voice/LICENSE).
 
 ## Development
 
