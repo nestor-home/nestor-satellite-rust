@@ -1,6 +1,6 @@
 //! What the satellite does with each message from the core: hand intents to the body or the text
-//! display and acknowledge them, hand updates, media sessions, the microphone's waking and tool calls
-//! to the link, take note of the welcome.
+//! display and acknowledge them, hand updates, media sessions, the microphone's waking, tool calls
+//! and ICE servers to the link, take note of the welcome.
 //!
 //! It knows nothing of the transport: a driver with a link of its own can reuse it.
 
@@ -10,7 +10,7 @@ use tracing::{debug, warn};
 
 use crate::body::Body;
 use crate::text::TextDisplay;
-use crate::wire::{self, Intent, MediaIntent, Message, ToolCall, WakeIntent, WakeSetting, Welcome};
+use crate::wire::{self, IceServer, Intent, MediaIntent, Message, ToolCall, WakeIntent, WakeSetting, Welcome};
 
 /// What the connection has to do after a message.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +58,13 @@ pub enum Outcome {
         reply: String,
         /// The call.
         call: ToolCall,
+    },
+    /// Send this reply (the `ack`), and connect through these servers from now on (R1).
+    Ice {
+        /// The `ack`, as JSON text.
+        reply: String,
+        /// The STUN and TURN servers.
+        servers: Vec<IceServer>,
     },
 }
 
@@ -109,6 +116,9 @@ impl Dispatcher {
             Message::Intent(Intent::ToolCall(call)) => {
                 Outcome::ToolCall { reply: wire::ack(&received.id).to_string(), call }
             }
+            Message::Intent(Intent::Ice(servers)) => {
+                Outcome::Ice { reply: wire::ack(&received.id).to_string(), servers }
+            }
             Message::Intent(intent) => {
                 match intent {
                     Intent::Behavior(behavior) => self.body.behavior(behavior),
@@ -125,7 +135,8 @@ impl Dispatcher {
                     | Intent::Media(_)
                     | Intent::Wake(_)
                     | Intent::WakeWord(_)
-                    | Intent::ToolCall(_) => {}
+                    | Intent::ToolCall(_)
+                    | Intent::Ice(_) => {}
                 }
                 Outcome::Reply(wire::ack(&received.id).to_string())
             }

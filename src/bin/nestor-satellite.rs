@@ -89,7 +89,7 @@ struct Run {
     #[arg(long)]
     text: bool,
     /// Talk in writing only: no microphone, no speaker, no WebRTC.
-    #[arg(long, conflicts_with_all = ["text", "test_audio", "input_device", "output_device", "ice_servers", "wake_word", "wake_variants", "wake_sensitivity", "keywords_model", "enter_to_talk"])]
+    #[arg(long, conflicts_with_all = ["text", "test_audio", "input_device", "output_device", "wake_word", "wake_variants", "wake_sensitivity", "keywords_model", "enter_to_talk"])]
     text_only: bool,
     /// Wake on this word (e.g. "Nestor") until Nestor gives the household's.
     #[arg(long, conflicts_with = "test_audio")]
@@ -112,9 +112,6 @@ struct Run {
     /// The output device (part of its name; default: the system's).
     #[arg(long)]
     output_device: Option<String>,
-    /// STUN/TURN server, only needed beyond the local network (repeatable).
-    #[arg(long = "ice-server")]
-    ice_servers: Vec<String>,
     /// No sound card: a steady tone for a microphone, the core's voice dropped (conformance runs, CI).
     #[arg(long)]
     test_audio: bool,
@@ -207,7 +204,6 @@ fn satellite(run: Run, language: Language) -> Result<Satellite, String> {
         builder = builder.text_input().text_display(|text: &str, _last: bool| println!("{text}"));
     }
     if !run.text_only {
-        builder = builder.ice_servers(run.ice_servers);
         builder = if run.test_audio {
             // A steady tone: no word to hear in it, woken by Enter or by Nestor only.
             builder.test_audio()

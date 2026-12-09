@@ -31,6 +31,7 @@ error-replaced = Une autre connexion de cet appareil a pris le relais : celle-ci
 error-unreachable = Nestor est injoignable.
 
 link-insecure = Nestor ne laisse pas cet appareil filmer sur une connexion non chiffrée : joignez Nestor en https.
+ice-skipped = Cet appareil ne joint les serveurs STUN et TURN qu'en UDP : { $url } n'est pas utilisé.
 media-refused = Nestor a demandé une caméra ou un appel que cet appareil n'a pas le droit ou pas les moyens de donner : refusé.
 media-failed = Une session avec Nestor a échoué ({ $error }).
 media-timed-out = La session a atteint sa limite de { $seconds } s : terminée.

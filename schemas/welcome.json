@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nestorhome.dev/schemas/satellite/1/welcome.json",
-  "title": "Answer to `hello`: where the device is and what it was allowed to do; `voice`: the core talks with it, so a device allowed audio offers its voice (A1); without, its audio serves only the calls a person opens (M1).",
+  "title": "Answer to `hello`: where the device is and what it was allowed to do; `voice`: the core talks with it, so a device allowed audio offers its voice (A1); without, its audio serves only the calls a person opens (M1); `ice`: the STUN and TURN servers its WebRTC connections use (R1), absent when the core has none.",
   "x-protocol": "nestor.satellite/1",
   "x-direction": "to_satellite",
   "type": "object",
@@ -94,6 +94,43 @@
             "sensitivity"
           ],
           "additionalProperties": false
+        },
+        "ice": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "urls": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^(stun|stuns|turn|turns):"
+                },
+                "minItems": 1,
+                "maxItems": 8
+              },
+              "username": {
+                "type": "string"
+              },
+              "credential": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "urls"
+            ],
+            "dependentRequired": {
+              "username": [
+                "credential"
+              ],
+              "credential": [
+                "username"
+              ]
+            },
+            "additionalProperties": false
+          },
+          "minItems": 0,
+          "maxItems": 4
         }
       },
       "required": [

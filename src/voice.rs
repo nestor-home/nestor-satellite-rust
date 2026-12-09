@@ -3,11 +3,14 @@
 //! the microphone to the core and the core's voice to the speaker. It lives with the link, and is
 //! offered again, waiting longer between attempts, when it fails while the link is up.
 //!
-//! Offers are sent once ICE gathering is complete (no trickle ICE), so no candidate follows.
+//! Offers are sent once ICE gathering is complete (no trickle ICE), so no candidate follows. Every
+//! peer connection uses exactly the STUN and TURN servers the core last gave the link (R1, [`Ice`]);
+//! webrtc-rs reaches them over plain UDP only, so `stuns:`, `turns:` and TURN over TCP are skipped
+//! and said once.
 
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
@@ -39,7 +42,7 @@ pub(crate) use crate::speech::RecordedVoice;
 use crate::volume::Volume;
 pub(crate) use crate::wake::{Gate, Hearing};
 use crate::wake::{VoiceActivity, WakeEngines};
-use crate::wire::WakeSetting;
+use crate::wire::{IceServer, WakeSetting};
 pub(crate) use crate::words::{Fetch, Words};
 
 /// What the driver gave to talk aloud and film with, before the satellite runs.
@@ -63,7 +66,6 @@ pub(crate) struct VoiceSetup {
     /// The camera: the satellite declares `video.capture`.
     #[cfg(feature = "video")]
     pub(crate) camera: Option<Box<dyn crate::camera::Camera>>,
-    pub(crate) ice_servers: Vec<String>,
     pub(crate) gathering_timeout: Duration,
 }
 
@@ -80,7 +82,6 @@ impl Default for VoiceSetup {
             volume: None,
             #[cfg(feature = "video")]
             camera: None,
-            ice_servers: Vec::new(),
             gathering_timeout: Duration::from_secs(5),
         }
     }
@@ -137,7 +138,7 @@ impl VoiceSetup {
             sink,
             #[cfg(feature = "video")]
             camera: self.camera.take().map(|camera| Arc::new(crate::video::CameraFeed::new(camera))),
-            ice_servers: self.ice_servers.clone(),
+            ice: Ice::default(),
             gathering_timeout: self.gathering_timeout,
         };
         Ok((audio, hearing))
@@ -156,7 +157,8 @@ pub(crate) struct Audio {
     pub(crate) sink: Arc<Mutex<Box<dyn AudioSink>>>,
     #[cfg(feature = "video")]
     pub(crate) camera: Option<Arc<crate::video::CameraFeed>>,
-    pub(crate) ice_servers: Vec<String>,
+    /// The STUN and TURN servers the core last gave (R1).
+    pub(crate) ice: Ice,
     pub(crate) gathering_timeout: Duration,
 }
 
@@ -244,7 +246,7 @@ impl Call {
     async fn peer(&self, events: Arc<Events>) -> Result<Arc<dyn PeerConnection>> {
         let mut media = MediaEngine::default();
         media.register_default_codecs()?;
-        peer(media, &self.audio.ice_servers, events).await
+        peer(media, &self.audio.ice, events).await
     }
 
     async fn converse(
@@ -323,20 +325,66 @@ impl MediaLink {
     }
 }
 
+/// The STUN and TURN servers as the core last gave them (`welcome.ice` of the link, then each
+/// `intent.ice`): every new peer connection takes them (R1); one already open keeps its own.
+#[derive(Clone, Default)]
+pub(crate) struct Ice(Arc<StdMutex<Servers>>);
+
+#[derive(Default)]
+struct Servers {
+    /// What webrtc-rs can use of them.
+    usable: Vec<RTCIceServer>,
+    /// The URLs it cannot, already said.
+    skipped: Vec<String>,
+}
+
+impl Ice {
+    /// Connect through `given` from now on; a URL webrtc-rs cannot reach is skipped, said when it was
+    /// not skipped already (not again at each renewal or link).
+    pub(crate) fn set(&self, given: &[IceServer], language: Language) {
+        let mut usable = Vec::new();
+        let mut skipped = Vec::new();
+        for server in given {
+            let (urls, unusable): (Vec<&String>, Vec<&String>) = server.urls.iter().partition(|url| over_udp(url));
+            skipped.extend(unusable.into_iter().cloned());
+            if !urls.is_empty() {
+                usable.push(RTCIceServer {
+                    urls: urls.into_iter().cloned().collect(),
+                    username: server.username.clone().unwrap_or_default(),
+                    credential: server.credential.clone().unwrap_or_default(),
+                });
+            }
+        }
+        let new = {
+            let mut servers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            let new: Vec<String> = skipped.iter().filter(|url| !servers.skipped.contains(url)).cloned().collect();
+            *servers = Servers { usable, skipped };
+            new
+        };
+        for url in new {
+            warn!("{}", language.say("ice-skipped", &[("url", url.into())]));
+        }
+    }
+
+    /// The servers a new peer connection uses.
+    fn latest(&self) -> Vec<RTCIceServer> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).usable.clone()
+    }
+}
+
+/// A `stun:` or `turn:` URL over UDP (no `transport`, or `transport=udp`): all webrtc-rs reaches.
+fn over_udp(url: &str) -> bool {
+    let (address, query) = url.split_once('?').unwrap_or((url, ""));
+    let transport = query.split('&').find_map(|pair| pair.strip_prefix("transport="));
+    (address.starts_with("stun:") || address.starts_with("turn:"))
+        && transport.is_none_or(|t| t.eq_ignore_ascii_case("udp"))
+}
+
 /// A peer connection with `media`'s codecs, its ICE candidates gathered on this machine's interfaces
-/// (and through `ice_servers`): it only connects out, it listens for nobody (M4).
-pub(crate) async fn peer(
-    mut media: MediaEngine,
-    ice_servers: &[String],
-    events: Arc<Events>,
-) -> Result<Arc<dyn PeerConnection>> {
+/// and through the servers of `ice`: it only connects out, it listens for nobody (M4).
+pub(crate) async fn peer(mut media: MediaEngine, ice: &Ice, events: Arc<Events>) -> Result<Arc<dyn PeerConnection>> {
     let registry = register_default_interceptors(Registry::new(), &mut media)?;
-    let ice_servers = if ice_servers.is_empty() {
-        Vec::new()
-    } else {
-        vec![RTCIceServer { urls: ice_servers.to_vec(), ..Default::default() }]
-    };
-    let config = RTCConfigurationBuilder::new().with_ice_servers(ice_servers).build();
+    let config = RTCConfigurationBuilder::new().with_ice_servers(ice.latest()).build();
     let peer = PeerConnectionBuilder::new()
         .with_configuration(config)
         .with_media_engine(media)
