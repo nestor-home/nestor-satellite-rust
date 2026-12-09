@@ -10,3 +10,7 @@ non-copyrighted audio), run by kokoro-onnx 0.6.1 (MIT):
 The clips are shared under the Creative Commons Attribution 4.0 International licence
 (https://creativecommons.org/licenses/by/4.0/). Attribution: "Voice: Kokoro-82M (hexgrad),
 French voice trained on the SIWIS French Speech Synthesis Database (Honnet et al., 2017)."
+
+acknowledge.wav, the chime played when a quick action succeeded, is synthesised by the same script
+(two sine notes, no recording) and dedicated to the public domain under CC0 1.0
+(https://creativecommons.org/publicdomain/zero/1.0/).
