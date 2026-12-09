@@ -19,7 +19,8 @@ runs `cargo audit` (also weekly; clean as of 31/10/2026, no ignored advisory: an
 be fixed goes in `.cargo/audit.toml` with its reason). Building needs a C compiler and `cmake` (libopus is bundled), and on Linux ALSA
 headers for the `audio` feature (`libasound2-dev pkg-config`).
 
-Features: none by default (pairing, the WebSocket link, intents, observations, text); `voice` adds
+Features: none by default (pairing, the WebSocket link, intents, observations, text, tools, whose
+arguments `jsonschema` checks); `voice` adds
 WebRTC audio (`webrtc`, `rtc`, `opus`), the bundled voice and calls; `audio` adds cpal devices on top of
 `voice`; `video` adds the camera on top of `voice` (`vp8-encoder` and `jpeg-encoder`, pure Rust,
 `linuxvideo` on Linux); `wake` adds the detectors on top of `voice` (`sherpa-onnx`, whose build script
@@ -42,7 +43,10 @@ src/
 ├── client.rs     Satellite: builder (capabilities and pairing methods derived from what it is given),
 │                 the WebSocket link (hello/welcome, acks, close codes, silence), Observer, Backoff
 ├── dispatch.rs   Dispatcher: one link message → Body or TextDisplay call + ack (transport-agnostic)
-├── body.rs       Body: what a driver implements to carry out intents (no-op defaults)
+├── body.rs       Body: what a driver implements to carry out intents (no-op defaults), Use
+├── engaged.rs    Engagement: what occupies the device (voice, call, live, snapshot, tool), told to
+│                 Body::engaged as one set each time it changes
+├── tools.rs      Tool, Risk, ToolSpec, Tools: the device's tools (device.tools), each call answered once
 ├── text.rs       TextDisplay: where the assistant's words are shown (text.display)
 ├── update.rs     Updater: the driver's own software, reported and installed on request (device.update)
 ├── sessions.rs   MediaSessions: rules M1-M3, M5, M6 of media sessions (every build), VoiceHold, MediaIndicator
@@ -61,8 +65,8 @@ src/
 ├── audio.rs      AudioSource / AudioSink traits, SilenceSource / RecordingSink doubles, the one Reframer
 │                 (20 ms frames) and Resampler (feature `voice`)
 ├── media.rs      Opus encode/decode, real-time pacing, WebRTC tracks (feature `voice`)
-├── speech.rs     RecordedVoice: the device code and a few sentences said with the bundled clips (voice/)
-│                 (feature `voice`)
+├── speech.rs     RecordedVoice: the device code and a few sentences said with the bundled clips (voice/),
+│                 and the chime of intent.acknowledge (feature `voice`)
 ├── devices.rs    Microphone / Speaker through cpal (feature `audio`)
 └── bin/nestor-satellite.rs   the CLI (feature `cli`): a speaker, or a text satellite in a terminal
 schemas/          JSON Schemas copied from the server (do not edit by hand)
@@ -107,7 +111,8 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    CC BY 4.0). Each piece of
    `pairing-code-spoken` between the digits has a clip: change that sentence only with new clips,
    then `cp -R ../nestor-satellite-python/src/nestor_satellite/voice/* voice/` and list new files in
-   `speech.rs` (`core-unreachable-spoken` is said whole, from one clip). It needs the `voice` feature, and is declared (`device_code.speech`) only for a
+   `speech.rs` (`core-unreachable-spoken` is said whole, from one clip). `acknowledge.wav` (the chime,
+   CC0) is a sound, the same in every language (`sounds` in `index.json`). It needs the `voice` feature, and is declared (`device_code.speech`) only for a
    sink given (not `test_audio`) and no display nor driver `Voice`; it stops when pairing ends,
    however it ends.
 10. **Refused enrollment codes outlive the process.** The `TokenStore` file keeps their SHA-256
@@ -116,7 +121,7 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    `PairingMethod` here, so no path declares it.
 12. **Capabilities follow what is given.** `text.display` from a `TextDisplay`, `text.input` from
    `text_input()`, `audio.capture` from a source, `audio.playback` from a sink, `audio.speech_activity`
-   from a `vad`, `device.update` from
+   from a `vad`, `device.tools` from a `Tool` (the manifest lists them), `device.update` from
    an `Updater`, `video.capture` from a `Camera`, `media.indicator` from a `MediaIndicator`. A manifest declaring one of them without it is refused (`Error::NotProvided`).
 13. **The core never chooses what is installed.** An `Updater` asks the software's own source; the
    satellite installs only the newer version it found and reported, never one the core names, never
@@ -147,6 +152,19 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    own, never on the runtime's workers; the voice reads the gate, a call taps the whole microphone.
    Woken with nobody to wake for, the link decides what to say (`Outlet::unreachable`). Engines of the `wake` feature
    have permissive licences only.
+
+16. **What occupies the device is the SDK's to track** (`engaged.rs`): the voice awake, a call, a
+   live view, a picture being taken, a tool running; the body hears the whole set each time it
+   changes (`Body::engaged`), whatever the driver does. Each use is held while it lasts and released
+   when it ends or its task is aborted (the link closed).
+17. **Tools answer once** (`tools.rs`): every `intent.tool.call` allowed gets one
+   `observation.tool.result`, `output` cut to 8,000 characters or `error` cut to 500 (an unknown
+   tool, arguments the tool's own JSON Schema refuses, the handler's error, or still running after
+   9 s, before the core's 10 s). A tool's parameters are a JSON Schema of type object. Names, limits
+   and texts are the same in every Nestor SDK.
+18. **`intent.acknowledge`** calls `Body::acknowledge` and, with a speaker allowed `audio.playback`,
+   plays the bundled chime; it is acknowledged like every intent. `intent.sleep` takes any reason
+   (`ended`, `no_speech`, or one a newer core adds) and does the same for each.
 
 ## Conformance
 
