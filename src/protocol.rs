@@ -52,6 +52,11 @@ pub const MEDIA_INDICATOR: &str = "media.indicator";
 /// [`Tool`](crate::Tool); the manifest lists them.
 pub const TOOLS: &str = "device.tools";
 
+/// The device shows a quick action that succeeded (`intent.acknowledge`): a nod, a blink, a short
+/// chime, never speech. Declared when the device can show it: a speaker for the bundled chime, or
+/// `expression.emotion` for [`Body::acknowledge`](crate::Body::acknowledge) (a nod).
+pub const ACKNOWLEDGE: &str = "device.acknowledge";
+
 /// At most this many capabilities in a manifest.
 pub const MAX_CAPABILITIES: usize = 32;
 const MAX_TEXT: usize = 64;

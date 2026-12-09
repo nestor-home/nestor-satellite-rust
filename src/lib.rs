@@ -73,9 +73,9 @@ pub use error::{Error, Result};
 pub use i18n::Language;
 pub use pairing::{Display, Enroller, TokenStore, Voice};
 pub use protocol::{
-    AUDIO_CAPTURE, AUDIO_PLAYBACK, Behavior, Capability, Device, EXPRESSION, EnrollmentMethod, Expression, HEAD_MOTION,
-    IDENTIFY, MEDIA_INDICATOR, Manifest, PERSON_DETECTION, PROTOCOL, PairingMethod, ProtocolError, SPEECH_ACTIVITY,
-    Software, TEXT_DISPLAY, TEXT_INPUT, TOOLS, UPDATE, VIDEO_CAPTURE, WakeBy, WakeEngine,
+    ACKNOWLEDGE, AUDIO_CAPTURE, AUDIO_PLAYBACK, Behavior, Capability, Device, EXPRESSION, EnrollmentMethod, Expression,
+    HEAD_MOTION, IDENTIFY, MEDIA_INDICATOR, Manifest, PERSON_DETECTION, PROTOCOL, PairingMethod, ProtocolError,
+    SPEECH_ACTIVITY, Software, TEXT_DISPLAY, TEXT_INPUT, TOOLS, UPDATE, VIDEO_CAPTURE, WakeBy, WakeEngine,
 };
 pub use sessions::MediaIndicator;
 pub use text::TextDisplay;

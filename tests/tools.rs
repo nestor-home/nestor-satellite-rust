@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nestor_satellite::{
-    Device, Error, IDENTIFY, Language, Manifest, Risk, Satellite, SatelliteBuilder, TOOLS, TokenStore, Tool,
+    ACKNOWLEDGE, Device, EXPRESSION, Error, IDENTIFY, Language, Manifest, Risk, Satellite, SatelliteBuilder, TOOLS,
+    TokenStore, Tool,
 };
 use serde_json::{Value, json};
 use support::{FakeCore, Outputs, envelope, tokens, wait_for};
@@ -115,6 +116,21 @@ fn tools_declared_without_a_tool_or_given_twice_are_refused() {
     assert!(none.manifest().to_json().get("tools").is_none(), "no tools: no key");
 }
 
+#[test]
+fn a_device_that_can_show_a_quick_action_declares_it_and_no_other_may() {
+    let (_dir, tokens) = tokens();
+    let declares = |capabilities: &[&str]| {
+        let device = Device::new("robot-salon", "reachy-mini", "salon").unwrap();
+        let manifest = Manifest::new(device, capabilities.iter().copied()).unwrap();
+        Satellite::builder("http://127.0.0.1:9", manifest, tokens.clone()).build().map(|satellite| {
+            satellite.manifest().to_json()["capabilities"].as_array().unwrap().contains(&json!({"name": ACKNOWLEDGE}))
+        })
+    };
+    assert!(declares(&[EXPRESSION]).unwrap(), "a body that nods");
+    assert!(!declares(&[IDENTIFY]).unwrap(), "neither a speaker nor expressions");
+    assert!(matches!(declares(&[ACKNOWLEDGE]), Err(Error::NotProvided(c)) if c == ACKNOWLEDGE), "not by hand");
+}
+
 #[tokio::test]
 async fn a_quick_action_is_acknowledged_by_the_body() {
     let script = vec![envelope("intent.acknowledge", "i-1", json!({}))];
@@ -149,6 +165,14 @@ mod chime {
         satellite.run_until(acknowledged).await.unwrap();
         assert_eq!(body.count("acknowledge"), 1);
         speaker.played().iter().filter(|sample| sample.unsigned_abs() > 1_000).count()
+    }
+
+    #[test]
+    fn a_speaker_declares_the_acknowledgement() {
+        let (_dir, tokens) = tokens();
+        let satellite = builder("http://127.0.0.1:9", &tokens).sink(RecordingSink::new()).build().unwrap();
+        let declared = satellite.manifest().to_json()["capabilities"].clone();
+        assert!(declared.as_array().unwrap().contains(&json!({"name": ACKNOWLEDGE})), "{declared}");
     }
 
     #[tokio::test]

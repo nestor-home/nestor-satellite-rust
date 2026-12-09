@@ -860,7 +860,7 @@ impl SatelliteBuilder {
     }
 
     /// The capabilities the builder declares, and whether it was given what carries each out.
-    fn given(&self) -> [(&'static str, bool); 9] {
+    fn given(&self) -> [(&'static str, bool); 10] {
         let satellite = &self.satellite;
         let voice = satellite.voice.given();
         [
@@ -873,6 +873,7 @@ impl SatelliteBuilder {
             (protocol::AUDIO_PLAYBACK, voice.speaker),
             (protocol::SPEECH_ACTIVITY, voice.speech_activity),
             (protocol::TOOLS, !satellite.tools.is_empty()),
+            (protocol::ACKNOWLEDGE, satellite.voice.audible() || satellite.manifest.declares(protocol::EXPRESSION)),
         ]
     }
 }
