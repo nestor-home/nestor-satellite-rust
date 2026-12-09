@@ -25,6 +25,9 @@ Capabilities follow what the satellite is given: a text display declares `text.d
 voice activity detector `audio.speech_activity`, a camera `video.capture`, a media indicator
 `media.indicator`, tools or a speaker (its built-in `volume` tool) `device.tools`, and a speaker or `expression.emotion` `device.acknowledge`.
 
+WebRTC connects through the STUN and TURN servers the core gives (rule R1), never others. webrtc-rs
+reaches them over plain UDP only: `stuns:`, `turns:` and TURN over TCP are skipped, and said so.
+
 A screen with a keyboard, no WebRTC:
 
 ```rust
