@@ -315,7 +315,9 @@ fn checked_ice(servers: &[IceServer], message_type: &str) -> Result<(), Protocol
             return refused(format!("a server has 1 to {MAX_ICE_URLS} URLs"));
         }
         if let Some(url) = server.urls.iter().find(|url| !ice_url(url)) {
-            return refused(format!("{url:?} is not a stun:, stuns:, turn: or turns: URL of 6 to {MAX_ICE_TEXT} characters"));
+            return refused(format!(
+                "{url:?} is not a stun:, stuns:, turn: or turns: URL of 6 to {MAX_ICE_TEXT} characters"
+            ));
         }
         if server.username.is_some() != server.credential.is_some() {
             return refused("username and credential come together".into());

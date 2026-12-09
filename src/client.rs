@@ -376,9 +376,9 @@ impl Satellite {
                                 }
                                 Some(reply)
                             }
-                            Outcome::Welcomed(mut welcome) => {
+                            Outcome::Welcomed(welcome) => {
                                 info!(room = %welcome.room, capabilities = ?welcome.capabilities, "welcomed by the core");
-                                session.audio.ice.set(std::mem::take(&mut welcome.ice), self.presenter.language);
+                                session.audio.ice.set(welcome.ice.clone(), self.presenter.language);
                                 if !welcomed {
                                     welcomed = true;
                                     self.shared.connections.fetch_add(1, Ordering::SeqCst);

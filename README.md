@@ -26,7 +26,8 @@ voice activity detector `audio.speech_activity`, a camera `video.capture`, a med
 `media.indicator`, tools or a speaker (its built-in `volume` tool) `device.tools`, and a speaker or `expression.emotion` `device.acknowledge`.
 
 WebRTC connects through the STUN and TURN servers the core gives (rule R1), never others. webrtc-rs
-reaches them over plain UDP only: `stuns:`, `turns:` and TURN over TCP are skipped, and said so.
+reaches them over plain UDP only: `stuns:`, `turns:`, TURN over TCP and any URL it cannot read are
+skipped, and said so.
 
 A screen with a keyboard, no WebRTC:
 

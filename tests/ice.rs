@@ -100,7 +100,12 @@ fn server(turn: &Turn, username: &str, password: &str) -> Value {
 async fn every_new_connection_takes_the_last_servers_given_and_an_open_one_is_left_alone() {
     let (welcomed, renewed) = (Turn::serve("pa").await, Turn::serve("pb").await);
     let core = FakeCore {
-        ice: Some(json!([server(&welcomed, "1765400000:a", "pa")])),
+        // webrtc-rs cannot use a TURN URL it cannot read nor one without credentials: skipped, the rest kept.
+        ice: Some(json!([
+            {"urls": ["turn:127.0.0.1:9?transport=UDP"], "username": "x", "credential": "y"},
+            {"urls": ["turn:127.0.0.1:9"]},
+            server(&welcomed, "1765400000:a", "pa"),
+        ])),
         media_hold: Duration::from_secs(30),
         ..Default::default()
     };
@@ -117,6 +122,7 @@ async fn every_new_connection_takes_the_last_servers_given_and_an_open_one_is_le
         .media_indicator(move |active: bool| light.lock().unwrap().push(active))
         .build()
         .unwrap();
+    let observer = satellite.observer();
     let talking = async {
         wait_for(|| !welcomed.heard().is_empty()).await; // the voice, through the welcome's server
         core.send(envelope(
@@ -137,6 +143,7 @@ async fn every_new_connection_takes_the_last_servers_given_and_an_open_one_is_le
         assert_eq!(welcomed.heard().len(), before, "the welcome's server is no longer used");
     };
     tokio::time::timeout(Duration::from_secs(20), satellite.run_until(talking)).await.unwrap().unwrap();
+    assert_eq!(observer.welcome().unwrap().ice.len(), 3, "the welcome keeps the servers it gave");
     assert!(welcomed.heard().iter().all(|heard| *heard == ("1765400000:a".to_owned(), true)), "{:?}", welcomed.heard());
     assert!(renewed.heard().iter().all(|heard| *heard == ("1765443200:a".to_owned(), true)), "{:?}", renewed.heard());
 }

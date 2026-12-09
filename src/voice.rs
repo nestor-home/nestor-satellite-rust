@@ -5,9 +5,10 @@
 //!
 //! Offers are sent once ICE gathering is complete (no trickle ICE), so no candidate follows. Every
 //! peer connection uses exactly the STUN and TURN servers the core last gave the link (R1, [`Ice`]);
-//! webrtc-rs reaches them over plain UDP only, so `stuns:`, `turns:` and TURN over TCP are skipped
-//! and said once.
+//! webrtc-rs reaches them over plain UDP only, so `stuns:`, `turns:`, TURN over TCP, and any URL it
+//! cannot read or TURN URL without credentials, are skipped and said once.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex, PoisonError};
@@ -15,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use reqwest::StatusCode;
+use rtc::ice::url::{ProtoType, SchemeType};
 use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind};
 use serde::Deserialize;
 use serde_json::json;
@@ -335,7 +337,7 @@ struct Servers {
     /// What webrtc-rs can use of them.
     usable: Vec<RTCIceServer>,
     /// The URLs it cannot, already said.
-    skipped: Vec<String>,
+    skipped: BTreeSet<String>,
 }
 
 impl Ice {
@@ -343,21 +345,20 @@ impl Ice {
     /// not skipped already (not again at each renewal or link).
     pub(crate) fn set(&self, given: Vec<IceServer>, language: Language) {
         let mut usable = Vec::new();
-        let mut skipped = Vec::new();
+        let mut skipped = BTreeSet::new();
         for server in given {
-            let (urls, unusable): (Vec<String>, Vec<String>) = server.urls.into_iter().partition(|url| over_udp(url));
+            let username = server.username.unwrap_or_default();
+            let credential = server.credential.unwrap_or_default();
+            let (urls, unusable): (Vec<String>, Vec<String>) =
+                server.urls.into_iter().partition(|url| reachable(url, &username, &credential));
             skipped.extend(unusable);
             if !urls.is_empty() {
-                usable.push(RTCIceServer {
-                    urls,
-                    username: server.username.unwrap_or_default(),
-                    credential: server.credential.unwrap_or_default(),
-                });
+                usable.push(RTCIceServer { urls, username, credential });
             }
         }
-        let new = {
+        let new: Vec<String> = {
             let mut servers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            let new: Vec<String> = skipped.iter().filter(|url| !servers.skipped.contains(url)).cloned().collect();
+            let new = skipped.difference(&servers.skipped).cloned().collect();
             *servers = Servers { usable, skipped };
             new
         };
@@ -372,12 +373,16 @@ impl Ice {
     }
 }
 
-/// A `stun:` or `turn:` URL over UDP (no `transport`, or `transport=udp`): all webrtc-rs reaches.
-fn over_udp(url: &str) -> bool {
-    let (address, query) = url.split_once('?').unwrap_or((url, ""));
-    let transport = query.split('&').find_map(|pair| pair.strip_prefix("transport="));
-    (address.starts_with("stun:") || address.starts_with("turn:"))
-        && transport.is_none_or(|t| t.eq_ignore_ascii_case("udp"))
+/// A URL webrtc-rs reads, with the credentials a TURN URL needs, to a `stun:` or `turn:` server over
+/// UDP: all it reaches. Its own parser decides, so a URL it would refuse never fails a whole connection.
+fn reachable(url: &str, username: &str, credential: &str) -> bool {
+    let server =
+        RTCIceServer { urls: vec![url.to_owned()], username: username.to_owned(), credential: credential.to_owned() };
+    server.urls().is_ok_and(|parsed| {
+        parsed
+            .iter()
+            .all(|url| matches!(url.scheme, SchemeType::Stun | SchemeType::Turn) && url.proto == ProtoType::Udp)
+    })
 }
 
 /// A peer connection with `media`'s codecs, its ICE candidates gathered on this machine's interfaces
@@ -484,4 +489,50 @@ pub(crate) fn opus_codec() -> RTCRtpCodec {
 fn rand_ssrc() -> u32 {
     let bytes = *uuid::Uuid::new_v4().as_bytes();
     u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    /// What was logged.
+    #[derive(Clone, Default)]
+    struct Logged(Arc<StdMutex<Vec<u8>>>);
+
+    impl Write for Logged {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_url_it_cannot_use_is_said_once_however_often_the_core_gives_it() {
+        let tls = "turns:relay.example.org:5349?transport=tcp".to_owned();
+        let given = || {
+            ["a", "b"]
+                .map(|username| IceServer {
+                    urls: vec![tls.clone(), "turn:relay.example.org:3478".into()],
+                    username: Some(username.into()),
+                    credential: Some("secret".into()),
+                })
+                .to_vec()
+        };
+        let logged = Logged::default();
+        let writer = logged.clone();
+        let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).finish();
+        let ice = Ice::default();
+        tracing::subscriber::with_default(subscriber, || {
+            ice.set(given(), Language::En);
+            ice.set(given(), Language::En);
+        });
+        let logged = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(logged.matches(&tls).count(), 1, "{logged}");
+        assert_eq!(ice.latest().len(), 2, "both servers kept through their UDP URL");
+    }
 }

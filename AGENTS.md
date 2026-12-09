@@ -185,8 +185,9 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    each session's, uses exactly the servers of `welcome.ice`, then of each `intent.ice`, with their
    `username` and `credential`; a connection already open keeps its own (no renegotiation). There is
    no ICE option in the builder nor the CLI. webrtc-rs reaches STUN and TURN over plain UDP only:
-   `stuns:`, `turns:` and `?transport=tcp` URLs are skipped, each said once (`ice-skipped`) the first
-   time the core gives it. Credentials are never logged (`IceServer`'s `Debug` hides them).
+   `stuns:`, `turns:`, `?transport=tcp`, and any URL its own parser refuses (or a TURN URL without
+   credentials) are skipped, so one bad entry never fails a connection; each is said once
+   (`ice-skipped`) the first time the core gives it. Credentials are never logged (`IceServer`'s `Debug` hides them).
 
 ## Conformance
 
