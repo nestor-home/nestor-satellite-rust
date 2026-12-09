@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.10.0](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.9.0...v0.10.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* device tools, acknowledgements and the engaged set ([#88](https://github.com/nestor-home/nestor-satellite-rust/issues/88))
+
+### Features
+
+* device tools, acknowledgements and the engaged set ([#88](https://github.com/nestor-home/nestor-satellite-rust/issues/88)) ([b00bba9](https://github.com/nestor-home/nestor-satellite-rust/commit/b00bba9d479dfb527ccac6da23c37d9d8c7ebdcb))
+
 ## [0.9.0](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.8.0...v0.9.0) (2026-12-08)
 
 
