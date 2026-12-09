@@ -248,9 +248,10 @@ impl RecordedVoice {
         }
     }
 
-    /// Play the chime of a quick action that succeeded (cutting what was being said).
+    /// Play the chime of a quick action that succeeded, unless something is being said: the chime
+    /// never cuts it. Through the sink the core's voice is played into, between two of its packets.
     pub(crate) fn acknowledge(&self) {
-        if let Some(index) = index() {
+        if let Some(index) = index().filter(|_| !self.speaking()) {
             self.start(index, vec![Step::Sound(ACKNOWLEDGE)]);
         }
     }
@@ -488,6 +489,23 @@ mod tests {
         let seconds = played.len() as f64 / 48_000.0;
         assert!((0.1..=0.3).contains(&seconds), "{seconds} s");
         assert!(played.iter().any(|&sample| sample.unsigned_abs() > 1_000), "heard, not silence");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_chime_never_cuts_a_sentence_being_said() {
+        let recording = RecordingSink::new();
+        let sink: Arc<Mutex<Box<dyn AudioSink>>> = Arc::new(Mutex::new(Box::new(recording.clone())));
+        let speech = RecordedVoice::new(sink, Language::En);
+        speech.say(CORE_UNREACHABLE);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        speech.acknowledge();
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        let said = recording.played().len();
+        let alone = RecordingSink::new();
+        let speech = RecordedVoice::new(Arc::new(Mutex::new(Box::new(alone.clone()))), Language::En);
+        speech.say(CORE_UNREACHABLE);
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert_eq!(said, alone.played().len(), "said whole, and nothing else");
     }
 
     #[test]
