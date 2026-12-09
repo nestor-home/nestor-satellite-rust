@@ -286,8 +286,8 @@ pub struct Welcome {
 pub struct IceServer {
     /// 1 to 8 `stun:`, `stuns:`, `turn:` or `turns:` URLs.
     pub urls: Vec<String>,
-    /// The username, given with `credential`: required when `urls` holds a `turn:` or `turns:` URL,
-    /// absent for a STUN server.
+    /// The username, given with `credential` when `urls` holds a `turn:` or `turns:` URL, absent
+    /// otherwise.
     #[serde(default, deserialize_with = "present")]
     pub username: Option<String>,
     /// The TURN password, given with `username`.
@@ -320,11 +320,9 @@ fn checked_ice(servers: &[IceServer], message_type: &str) -> Result<(), Protocol
                 "{url:?} is not a stun:, stuns:, turn: or turns: URL of 6 to {MAX_ICE_TEXT} characters"
             ));
         }
-        if server.username.is_some() != server.credential.is_some() {
-            return refused("username and credential come together".into());
-        }
-        if server.username.is_none() && server.urls.iter().any(|url| url.starts_with("turn")) {
-            return refused("a TURN server has a username and a credential".into());
+        let turn = server.urls.iter().any(|url| url.starts_with("turn"));
+        if server.username.is_some() != turn || server.credential.is_some() != turn {
+            return refused("a TURN server has a username and a credential, a STUN server neither".into());
         }
         let sized = |text: &String| (1..=MAX_ICE_TEXT).contains(&text.chars().count());
         if !server.username.iter().chain(&server.credential).all(sized) {

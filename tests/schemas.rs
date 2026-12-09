@@ -228,7 +228,7 @@ fn ice() -> Value {
 #[test]
 fn the_sdk_refuses_ice_servers_the_schemas_refuse() {
     type Breakage = (&'static str, fn(&mut Value));
-    let breakages: [Breakage; 18] = [
+    let breakages: [Breakage; 19] = [
         ("null servers", |s| *s = Value::Null),
         ("five servers", |s| *s = json!((0..5).map(|_| json!({"urls": ["stun:a"]})).collect::<Vec<_>>())),
         ("a server without urls", |s| drop(s[0].as_object_mut().unwrap().remove("urls"))),
@@ -247,6 +247,10 @@ fn the_sdk_refuses_ice_servers_the_schemas_refuse() {
         ("a turn server without credentials", |s| {
             drop(s[1].as_object_mut().unwrap().remove("username"));
             drop(s[1].as_object_mut().unwrap().remove("credential"));
+        }),
+        ("a stun server with credentials", |s| {
+            s[0]["username"] = json!("x");
+            s[0]["credential"] = json!("y");
         }),
         ("a null credential", |s| s[1]["credential"] = Value::Null),
         ("an unknown server field", |s| s[0]["credentialType"] = json!("password")),
