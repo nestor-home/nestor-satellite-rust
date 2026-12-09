@@ -40,7 +40,7 @@ impl VoiceSetup {
 pub(crate) struct Ice {}
 
 impl Ice {
-    pub(crate) fn set(&self, _given: &[IceServer], _language: Language) {}
+    pub(crate) fn set(&self, _given: Vec<IceServer>, _language: Language) {}
 }
 
 /// No audio device is open.

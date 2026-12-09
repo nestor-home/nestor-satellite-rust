@@ -228,7 +228,8 @@ fn ice() -> Value {
 #[test]
 fn the_sdk_refuses_ice_servers_the_schemas_refuse() {
     type Breakage = (&'static str, fn(&mut Value));
-    let breakages: [Breakage; 9] = [
+    let breakages: [Breakage; 10] = [
+        ("null servers", |s| *s = Value::Null),
         ("five servers", |s| *s = json!((0..5).map(|_| json!({"urls": ["stun:a"]})).collect::<Vec<_>>())),
         ("a server without urls", |s| drop(s[0].as_object_mut().unwrap().remove("urls"))),
         ("a server with no url", |s| s[0]["urls"] = json!([])),
@@ -240,10 +241,6 @@ fn the_sdk_refuses_ice_servers_the_schemas_refuse() {
         ("an unknown server field", |s| s[0]["credentialType"] = json!("password")),
     ];
     let at = "2026-10-30T12:00:00+00:00";
-    let null_ice = json!({"type": "welcome", "id": "m", "at": at,
-                          "payload": {"device_id": "a", "room": "b", "capabilities": [], "ice": null}});
-    assert!(!validator("welcome.json").is_valid(&null_ice));
-    assert!(wire::decode(null_ice).is_err(), "an ice that is null");
     for (what, breakage) in breakages {
         let mut servers = ice();
         breakage(&mut servers);

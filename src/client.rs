@@ -355,7 +355,7 @@ impl Satellite {
                                 Some(reply)
                             }
                             Outcome::Ice { reply, servers } => {
-                                session.audio.ice.set(&servers, self.presenter.language);
+                                session.audio.ice.set(servers, self.presenter.language);
                                 Some(reply)
                             }
                             Outcome::WakeWord { reply, setting } => {
@@ -376,9 +376,9 @@ impl Satellite {
                                 }
                                 Some(reply)
                             }
-                            Outcome::Welcomed(welcome) => {
+                            Outcome::Welcomed(mut welcome) => {
                                 info!(room = %welcome.room, capabilities = ?welcome.capabilities, "welcomed by the core");
-                                session.audio.ice.set(&welcome.ice, self.presenter.language);
+                                session.audio.ice.set(std::mem::take(&mut welcome.ice), self.presenter.language);
                                 if !welcomed {
                                     welcomed = true;
                                     self.shared.connections.fetch_add(1, Ordering::SeqCst);

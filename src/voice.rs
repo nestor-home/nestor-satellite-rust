@@ -341,17 +341,17 @@ struct Servers {
 impl Ice {
     /// Connect through `given` from now on; a URL webrtc-rs cannot reach is skipped, said when it was
     /// not skipped already (not again at each renewal or link).
-    pub(crate) fn set(&self, given: &[IceServer], language: Language) {
+    pub(crate) fn set(&self, given: Vec<IceServer>, language: Language) {
         let mut usable = Vec::new();
         let mut skipped = Vec::new();
         for server in given {
-            let (urls, unusable): (Vec<&String>, Vec<&String>) = server.urls.iter().partition(|url| over_udp(url));
-            skipped.extend(unusable.into_iter().cloned());
+            let (urls, unusable): (Vec<String>, Vec<String>) = server.urls.into_iter().partition(|url| over_udp(url));
+            skipped.extend(unusable);
             if !urls.is_empty() {
                 usable.push(RTCIceServer {
-                    urls: urls.into_iter().cloned().collect(),
-                    username: server.username.clone().unwrap_or_default(),
-                    credential: server.credential.clone().unwrap_or_default(),
+                    urls,
+                    username: server.username.unwrap_or_default(),
+                    credential: server.credential.unwrap_or_default(),
                 });
             }
         }
