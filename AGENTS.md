@@ -156,14 +156,20 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
 16. **What occupies the device is the SDK's to track** (`engaged.rs`): the voice awake, a call, a
    live view, a picture being taken, a tool running; the body hears the whole set each time it
    changes (`Body::engaged`), whatever the driver does. Each use is held while it lasts and released
-   when it ends or its task is aborted (the link closed).
-17. **Tools answer once** (`tools.rs`): every `intent.tool.call` allowed gets one
-   `observation.tool.result`, `output` cut to 8,000 characters or `error` cut to 500 (an unknown
-   tool, arguments the tool's own JSON Schema refuses, the handler's error, or still running after
-   9 s, before the core's 10 s). A tool's parameters are a JSON Schema of type object. Names, limits
-   and texts are the same in every Nestor SDK.
+   when it ends or its task is aborted (the link closed). The body is told in order with no lock
+   held (it may read or change the set from `Body::engaged`); the voice follows the gate's last
+   turn, whatever order two threads report it in.
+17. **Tools answer once** (`tools.rs`): every `intent.tool.call` gets one
+   `observation.tool.result`, `output` cut to 8,000 characters or `error` cut to 500 (tools not
+   allowed, an unknown tool, arguments the tool's own JSON Schema refuses, the handler's error or
+   panic, or still running after 9 s, before the core's 10 s). A tool's parameters are a JSON Schema
+   of type object, checked against the meta-schema when the tool is made. `Use::Tool` is held only
+   while the handler runs, past the 9 s too, until it really ends. Names, limits and texts are the
+   same in every Nestor SDK.
 18. **`intent.acknowledge`** calls `Body::acknowledge` and, with a speaker allowed `audio.playback`,
-   plays the bundled chime; it is acknowledged like every intent. `intent.sleep` takes any reason
+   plays the bundled chime, never over anything: skipped while the recorded voice speaks or a call
+   is open, otherwise between two packets of the core's voice (`media::play` takes the sink one
+   packet at a time; one writer at a time, no lock held for a whole track); it is acknowledged like every intent. `intent.sleep` takes any reason
    (`ended`, `no_speech`, or one a newer core adds) and does the same for each.
 
 ## Conformance

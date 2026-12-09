@@ -139,7 +139,9 @@ set is not empty and lowers it once it is; `observer.engaged()` reads it from an
 
 When a quick action a person asked for succeeds, Nestor does not say it: it sends
 `intent.acknowledge`. The SDK calls `Body::acknowledge()` (a nod, a blink) and, with a speaker the
-household allowed, plays a short bundled chime.
+household allowed, plays a short bundled chime. The chime never cuts anything: it is skipped while
+the device's recorded voice speaks or a call is open, and otherwise fits between two packets of
+Nestor's voice.
 
 A device can offer tools of its own to the assistant, in the conversations that go through it (at
 most 20). Each has a name, what it does (in English, for the model), the JSON Schema of its
@@ -155,18 +157,23 @@ let nod = Tool::new(
     "Nod the robot's head, a small robot in the room, to agree or greet.",
     json!({"type": "object", "properties": {"times": {"type": "integer", "minimum": 1, "maximum": 3}}}),
     Risk::Write,
-    |arguments| async move {
-        let times = arguments.get("times").and_then(|t| t.as_u64()).unwrap_or(1);
-        robot.nod(times).await.map_err(|e| e.to_string())?; // the driver's own, within its safety limits
-        Ok::<_, String>(format!("nodded {times} times"))
+    move |arguments| {
+        let robot = robot.clone(); // each call gets its handle to the driver's robot
+        async move {
+            let times = arguments.get("times").and_then(|t| t.as_u64()).unwrap_or(1);
+            robot.nod(times).await.map_err(|e| e.to_string())?; // the driver's own, within its safety limits
+            Ok::<_, String>(format!("nodded {times} times"))
+        }
     },
 )?;
 let satellite = Satellite::builder(core, manifest, tokens).tool(nod).build()?;
 ```
 
 The SDK answers each call once: the handler's text (cut to 8,000 characters), or its error as text
-(cut to 500). Arguments the schema refuses never reach the handler; a tool the device does not have ("this device has no tool <name>"), refused
-arguments or a handler still running after 9 s (Nestor waits 10) answer with an error.
+(cut to 500). Arguments the schema refuses never reach the handler; a tool the device does not have
+("this device has no tool <name>"), refused arguments, a handler that panics, tools the household did
+not allow, or a handler still running after 9 s (Nestor waits 10) answer with an error. A handler
+past its time is not cut: the device stays engaged in `Use::Tool` until it ends.
 
 A camera (`--features video`) is filmed only in a session a person opens in Nestor, and a
 microphone with a speaker also takes calls. The SDK keeps the rules itself: it connects only when its
