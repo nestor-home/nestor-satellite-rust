@@ -133,6 +133,24 @@
               "credential": [
                 "username"
               ]
+            },
+            "if": {
+              "properties": {
+                "urls": {
+                  "contains": {
+                    "pattern": "^turns?:"
+                  }
+                }
+              },
+              "required": [
+                "urls"
+              ]
+            },
+            "then": {
+              "required": [
+                "username",
+                "credential"
+              ]
             }
           },
           "minItems": 0,

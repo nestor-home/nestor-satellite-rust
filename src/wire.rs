@@ -286,7 +286,8 @@ pub struct Welcome {
 pub struct IceServer {
     /// 1 to 8 `stun:`, `stuns:`, `turn:` or `turns:` URLs.
     pub urls: Vec<String>,
-    /// The TURN username, given with `credential` (none for a STUN server).
+    /// The username, given with `credential`: required when `urls` holds a `turn:` or `turns:` URL,
+    /// absent for a STUN server.
     #[serde(default, deserialize_with = "present")]
     pub username: Option<String>,
     /// The TURN password, given with `username`.
@@ -321,6 +322,9 @@ fn checked_ice(servers: &[IceServer], message_type: &str) -> Result<(), Protocol
         }
         if server.username.is_some() != server.credential.is_some() {
             return refused("username and credential come together".into());
+        }
+        if server.username.is_none() && server.urls.iter().any(|url| url.starts_with("turn")) {
+            return refused("a TURN server has a username and a credential".into());
         }
         let sized = |text: &String| (1..=MAX_ICE_TEXT).contains(&text.chars().count());
         if !server.username.iter().chain(&server.credential).all(sized) {
@@ -469,7 +473,8 @@ pub enum Intent {
     /// A quick action succeeded: show it briefly (a nod, a chime), say nothing.
     Acknowledge,
     /// The STUN and TURN servers every new WebRTC connection uses from now on (R1), replacing
-    /// those of `welcome` or the previous `intent.ice`; connections already open keep theirs.
+    /// those of `welcome` or the previous `intent.ice`; the voice reconnects through them once
+    /// nothing occupies the device, an open session keeps its own.
     Ice(Vec<IceServer>),
 }
 
