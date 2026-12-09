@@ -33,7 +33,7 @@ pub enum Codes {
 /// handed out (`nst1_p…`) and closes the link with 4401 for any other, welcomes the device with
 /// what it declared but `withheld`, sends `script` (`script_after` the welcome), and closes each link with the next code of
 /// `closes` (if any) `close_after` the welcome. Audio offers are noted and answered 503 (401 when `audio_refused`).
-/// The welcome says `voice` and `wake` when given. Wake word models are served from `wake_models`
+/// The welcome says `voice`, `wake` and `ice` when given. Wake word models are served from `wake_models`
 /// by their digest (404 for any other), each fetch noted. Media offers are noted and answered 503 after `media_hold`, as a
 /// core that never connects: the session stays in its offer until then. [`FakeCore::send`] sends on
 /// the current link.
@@ -72,6 +72,8 @@ pub struct FakeCore {
     pub link: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Value>>>,
     /// What `welcome` says of `wake` (absent when `None`).
     pub wake: Option<Value>,
+    /// What `welcome` says of `ice` (absent when `None`).
+    pub ice: Option<Value>,
     /// The wake word models served, by the digest asked.
     pub wake_models: BTreeMap<String, Vec<u8>>,
     /// The token and digest of each model fetched.
@@ -280,6 +282,9 @@ async fn linked(core: Arc<FakeCore>, mut socket: WebSocket) {
     }
     if let Some(wake) = &core.wake {
         welcome["wake"] = wake.clone();
+    }
+    if let Some(ice) = &core.ice {
+        welcome["ice"] = ice.clone();
     }
     send(&mut socket, &envelope("welcome", "w-1", welcome)).await;
     let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();
