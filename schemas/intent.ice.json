@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nestorhome.dev/schemas/satellite/1/intent.ice.json",
-  "title": "The STUN and TURN servers every new WebRTC connection of the device uses from now on, in place of the last ones given (R1); connections already open keep theirs. Sent when they change and halfway through the life of their credentials.",
+  "title": "The ICE servers to use from now on: every new WebRTC connection takes the last ones received, a connection already up keeps its own (R1). Sent when they change, and halfway through their credentials' life.",
   "x-protocol": "nestor.satellite/1",
   "x-direction": "to_satellite",
   "type": "object",
@@ -30,21 +30,28 @@
                 "type": "array",
                 "items": {
                   "type": "string",
-                  "pattern": "^(stun|stuns|turn|turns):"
+                  "minLength": 6,
+                  "maxLength": 512,
+                  "pattern": "^(stun|stuns|turn|turns):\\S+$"
                 },
                 "minItems": 1,
                 "maxItems": 8
               },
               "username": {
-                "type": "string"
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
               },
               "credential": {
-                "type": "string"
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
               }
             },
             "required": [
               "urls"
             ],
+            "additionalProperties": false,
             "dependentRequired": {
               "username": [
                 "credential"
@@ -52,8 +59,7 @@
               "credential": [
                 "username"
               ]
-            },
-            "additionalProperties": false
+            }
           },
           "minItems": 0,
           "maxItems": 4

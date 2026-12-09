@@ -103,6 +103,8 @@ pub const MAX_SNAPSHOT: usize = 4_000_000;
 pub const MAX_ICE_SERVERS: usize = 4;
 /// At most this many URLs for one ICE server.
 pub const MAX_ICE_URLS: usize = 8;
+/// At most this many characters in an ICE server's URL, `username` or `credential`.
+pub const MAX_ICE_TEXT: usize = 512;
 
 const MAX_ID: usize = 64;
 const MAX_VERSION: usize = 64;
@@ -312,17 +314,26 @@ fn checked_ice(servers: &[IceServer], message_type: &str) -> Result<(), Protocol
         if !(1..=MAX_ICE_URLS).contains(&server.urls.len()) {
             return refused(format!("a server has 1 to {MAX_ICE_URLS} URLs"));
         }
-        if let Some(url) = server.urls.iter().find(|url| !ICE_SCHEMES.iter().any(|scheme| url.starts_with(scheme))) {
-            return refused(format!("{url:?} is not a stun:, stuns:, turn: or turns: URL"));
+        if let Some(url) = server.urls.iter().find(|url| !ice_url(url)) {
+            return refused(format!("{url:?} is not a stun:, stuns:, turn: or turns: URL of 6 to {MAX_ICE_TEXT} characters"));
         }
         if server.username.is_some() != server.credential.is_some() {
             return refused("username and credential come together".into());
+        }
+        let sized = |text: &String| (1..=MAX_ICE_TEXT).contains(&text.chars().count());
+        if !server.username.iter().chain(&server.credential).all(sized) {
+            return refused(format!("username and credential have 1 to {MAX_ICE_TEXT} characters"));
         }
     }
     Ok(())
 }
 
-const ICE_SCHEMES: [&str; 4] = ["stun:", "stuns:", "turn:", "turns:"];
+/// `^(stun|stuns|turn|turns):\S+$`, 6 to 512 characters.
+fn ice_url(url: &str) -> bool {
+    let address = ["stun:", "stuns:", "turn:", "turns:"].iter().find_map(|scheme| url.strip_prefix(scheme));
+    address.is_some_and(|address| !address.is_empty() && !address.contains(char::is_whitespace))
+        && (6..=MAX_ICE_TEXT).contains(&url.chars().count())
+}
 
 /// A field that may be missing, never `null`.
 fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<Option<T>, D::Error> {
