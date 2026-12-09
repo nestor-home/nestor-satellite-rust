@@ -113,7 +113,11 @@ fn tools_declared_without_a_tool_or_given_twice_are_refused() {
     let twice = builder("http://127.0.0.1:9", &tokens).tool(fail.clone()).tool(fail);
     assert!(matches!(twice.build(), Err(Error::Protocol(_))));
     let none = builder("http://127.0.0.1:9", &tokens).build().unwrap();
-    assert!(none.manifest().to_json().get("tools").is_none(), "no tools: no key");
+    assert!(none.manifest().to_json().get("tools").is_none(), "no tools, no speaker: no key");
+    let volume = Tool::new("volume", "Louder.", json!({"type": "object"}), Risk::Write, |_| async {
+        Ok::<_, String>(String::new())
+    });
+    assert!(volume.is_err(), "volume is built in");
 }
 
 #[test]
@@ -143,7 +147,7 @@ async fn a_quick_action_is_acknowledged_by_the_body() {
     wait_for(|| core.received_of("ack").len() == 1).await;
 }
 
-/// With a speaker, the chime of `intent.acknowledge`.
+/// With a speaker, the chime of `intent.acknowledge`, and the built-in tool `volume`.
 #[cfg(feature = "voice")]
 mod chime {
     use nestor_satellite::{AUDIO_PLAYBACK, RecordingSink, SilenceSource};
@@ -209,5 +213,97 @@ mod chime {
         };
         tokio::time::timeout(Duration::from_secs(10), satellite.run_until(calling)).await.unwrap().unwrap();
         assert!(speaker.played().iter().all(|sample| sample.unsigned_abs() <= 1_000), "the call is not chimed over");
+    }
+
+    #[test]
+    fn a_speaker_has_the_built_in_volume_tool() {
+        let (_dir, tokens) = tokens();
+        let satellite = builder("http://127.0.0.1:9", &tokens).sink(RecordingSink::new()).build().unwrap();
+        let manifest = satellite.manifest().to_json();
+        assert!(manifest["capabilities"].as_array().unwrap().contains(&json!({"name": TOOLS})));
+        assert_eq!(
+            manifest["tools"],
+            json!([{
+                "name": "volume",
+                "description": "Turn this device's sound up or down, or set it to a level from 0 to 100.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "change": {"type": "string", "enum": ["up", "down", "set"]},
+                        "level": {"type": "integer", "minimum": 0, "maximum": 100},
+                    },
+                    "required": ["change"],
+                    "additionalProperties": false,
+                },
+                "risk": "write",
+            }])
+        );
+        assert_eq!(satellite.volume().unwrap().level(), 100, "the sound unchanged by default");
+        let silent = builder("http://127.0.0.1:9", &tokens).build().unwrap();
+        assert!(silent.manifest().to_json().get("tools").is_none() && silent.volume().is_none());
+    }
+
+    /// The loudest sample played since `from`.
+    fn peak(speaker: &RecordingSink, from: usize) -> u16 {
+        speaker.played()[from..].iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0)
+    }
+
+    #[tokio::test]
+    async fn the_assistant_turns_the_sound_down_and_it_stays_down_after_a_restart() {
+        let (url, core) = FakeCore::default().serve().await;
+        let (_dir, tokens) = tokens();
+        tokens.save(&url, "robot-salon", "nst1_p0").unwrap();
+        let speaker = RecordingSink::new();
+        let satellite = builder(&url, &tokens).sink(speaker.clone()).build().unwrap();
+        let answers = || -> Vec<Value> {
+            core.received_of("observation.tool.result").iter().map(|m| m["payload"].clone()).collect()
+        };
+        let chimed = |id: &'static str| {
+            let (core, speaker) = (&core, &speaker);
+            async move {
+                let before = speaker.played().len();
+                core.send(envelope("intent.acknowledge", id, json!({})));
+                wait_for(|| speaker.played().len() > before + 4_800).await;
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                before
+            }
+        };
+        let (mut loud, mut soft) = (0, 0);
+        let talking = async {
+            wait_for(|| !core.linked().is_empty()).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            loud = peak(&speaker, chimed("i-1").await);
+            for (id, arguments) in [
+                ("c-1", json!({"change": "up"})),
+                ("c-2", json!({"change": "set"})),
+                ("c-3", json!({"change": "set", "level": 45})),
+                ("c-4", json!({"change": "down"})),
+            ] {
+                core.send(call(id, "volume", arguments));
+                let answered = answers().len();
+                wait_for(|| answers().len() > answered).await;
+            }
+            soft = peak(&speaker, chimed("i-2").await);
+        };
+        tokio::time::timeout(Duration::from_secs(10), satellite.run_until(talking)).await.unwrap().unwrap();
+        assert_eq!(
+            answers(),
+            [
+                json!({"call_id": "c-1", "output": "The volume is now 100."}),
+                json!({"call_id": "c-2", "error": "invalid arguments: set needs a level"}),
+                json!({"call_id": "c-3", "output": "The volume is now 45."}),
+                json!({"call_id": "c-4", "output": "The volume is now 30."}),
+            ]
+        );
+        assert!(loud > 1_000, "the chime is heard: {loud}");
+        let ratio = f64::from(soft) / f64::from(loud);
+        assert!((0.28..=0.32).contains(&ratio), "played at 30: {soft} against {loud}");
+
+        let restarted = builder(&url, &tokens).sink(RecordingSink::new()).build().unwrap();
+        assert_eq!(restarted.volume().unwrap().level(), 30, "kept across a restart");
+        restarted.volume().unwrap().set(100);
+        let again = builder(&url, &tokens).sink(RecordingSink::new()).build().unwrap();
+        assert_eq!(again.volume().unwrap().level(), 100, "the application changes it too");
+        assert_eq!(tokens.load(&url, "robot-salon").as_deref(), Some("nst1_p0"), "the token stays");
     }
 }

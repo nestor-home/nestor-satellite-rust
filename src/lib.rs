@@ -59,6 +59,8 @@ mod voice;
 #[path = "voiceless.rs"]
 mod voice;
 #[cfg(feature = "voice")]
+mod volume;
+#[cfg(feature = "voice")]
 pub mod wake;
 pub mod wire;
 #[cfg(feature = "voice")]
@@ -81,6 +83,8 @@ pub use sessions::MediaIndicator;
 pub use text::TextDisplay;
 pub use tools::{Risk, Tool, ToolSpec};
 pub use update::{Restart, UpdateError, Updater};
+#[cfg(feature = "voice")]
+pub use volume::{DEFAULT_VOLUME, VOLUME_STEP, Volume};
 #[cfg(feature = "voice")]
 pub use wake::{
     Detection, ModelFile, VoiceActivity, WakeEngines, WakeWord, WakeWordEngine, WakeWordError, WakeWordSpec,

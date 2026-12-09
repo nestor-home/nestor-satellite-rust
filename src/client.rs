@@ -153,6 +153,13 @@ impl Satellite {
         Observer { shared: self.shared.clone() }
     }
 
+    /// The level of the speaker, to read and change from the device (hardware buttons): `None`
+    /// without a [`sink`](SatelliteBuilder::sink).
+    #[cfg(feature = "voice")]
+    pub fn volume(&self) -> Option<crate::volume::Volume> {
+        self.voice.volume.clone()
+    }
+
     /// The manifest, with the capabilities and pairing methods the builder declared.
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
@@ -631,7 +638,9 @@ impl SatelliteBuilder {
 
     /// The speaker: the satellite declares `audio.playback`. When the device has neither
     /// [`display`](Self::display) nor [`voice`](Self::voice), it says its device code through it
-    /// with the bundled recorded clips (English or French): it declares `device_code.speech`.
+    /// with the bundled recorded clips (English or French): it declares `device_code.speech`. All it
+    /// plays is at the device's [`Volume`](crate::Volume), which the assistant changes with the
+    /// built-in tool `volume`.
     #[cfg(feature = "voice")]
     pub fn sink(mut self, sink: impl AudioSink) -> Self {
         self.satellite.voice.sink = Some(Box::new(sink));
@@ -771,7 +780,8 @@ impl SatelliteBuilder {
     }
 
     /// A tool of the device the assistant may call in the conversations that go through it (at most
-    /// 20, each name once): the satellite declares `device.tools` and lists them in its manifest.
+    /// 20, each name once, the built-in `volume` of a device with a [`sink`](Self::sink) included):
+    /// the satellite declares `device.tools` and lists them in its manifest.
     pub fn tool(mut self, tool: Tool) -> Self {
         self.tools.push(tool);
         self
@@ -817,6 +827,13 @@ impl SatelliteBuilder {
             // The core's wake word models, kept by digest next to the token.
             let tokens = satellite.tokens.path();
             satellite.voice.models = tokens.parent().unwrap_or(std::path::Path::new(".")).join("wake-models");
+            // A device that plays audio has the built-in tool `volume`.
+            if satellite.voice.given().speaker {
+                let device = satellite.manifest.device().id();
+                let volume = crate::volume::Volume::load(satellite.tokens.clone(), &satellite.core, device);
+                self.tools.push(volume.tool()?);
+                satellite.voice.volume = Some(volume);
+            }
         }
         satellite.tools = Arc::new(Tools::new(std::mem::take(&mut self.tools))?);
         let given = self.given();

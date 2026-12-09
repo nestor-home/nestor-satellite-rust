@@ -35,6 +35,8 @@ pub const MAX_TOOL_DESCRIPTION: usize = 500;
 /// How long a tool may take: past it, the call ends with an error, just before the core gives up (10 s).
 pub const TOOL_TIMEOUT: Duration = Duration::from_secs(9);
 const MAX_TOOL_NAME: usize = 48;
+/// The tool every device that plays audio has (`crate::volume`): no application tool takes its name.
+pub(crate) const BUILT_IN_VOLUME: &str = "volume";
 
 /// What a tool does to the world: the household confirms what writes when it is sensitive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
@@ -115,7 +117,29 @@ impl Tool {
     ///
     /// The handler runs on the runtime, one task per call, while the link is up: it must not block.
     /// Physical safety stays in the driver.
+    ///
+    /// `volume` is refused: a device that plays audio has it built in.
     pub fn new<F, Fut, E>(
+        name: impl Into<String>,
+        description: impl Into<String>,
+        parameters: Value,
+        risk: Risk,
+        handler: F,
+    ) -> Result<Self, ProtocolError>
+    where
+        F: Fn(Map<String, Value>) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<String, E>> + Send + 'static,
+        E: Display,
+    {
+        let name = name.into();
+        if name == BUILT_IN_VOLUME {
+            return Err(ProtocolError::new(format!("tool {name} is built in: a device that plays audio has it")));
+        }
+        Self::built_in(name, description, parameters, risk, handler)
+    }
+
+    /// [`new`](Self::new), a built-in name allowed.
+    pub(crate) fn built_in<F, Fut, E>(
         name: impl Into<String>,
         description: impl Into<String>,
         parameters: Value,

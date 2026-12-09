@@ -36,6 +36,7 @@ use crate::media::{self, Played};
 use crate::pairing::success;
 use crate::sessions::{Hear, Means, MediaLink};
 pub(crate) use crate::speech::RecordedVoice;
+use crate::volume::Volume;
 pub(crate) use crate::wake::{Gate, Hearing};
 use crate::wake::{VoiceActivity, WakeEngines};
 use crate::wire::WakeSetting;
@@ -57,6 +58,8 @@ pub(crate) struct VoiceSetup {
     pub(crate) sink: Option<Box<dyn AudioSink>>,
     /// The sink is a real speaker the device code can be said through.
     pub(crate) audible: bool,
+    /// The level the sink plays at, once the satellite is built with one.
+    pub(crate) volume: Option<Volume>,
     /// The camera: the satellite declares `video.capture`.
     #[cfg(feature = "video")]
     pub(crate) camera: Option<Box<dyn crate::camera::Camera>>,
@@ -74,6 +77,7 @@ impl Default for VoiceSetup {
             vad: None,
             sink: None,
             audible: false,
+            volume: None,
             #[cfg(feature = "video")]
             camera: None,
             ice_servers: Vec::new(),
@@ -115,6 +119,9 @@ impl VoiceSetup {
     /// opens only when a session or a picture needs it.
     pub(crate) async fn open(&mut self, language: Language) -> Result<(Audio, Option<Hearing>)> {
         let mut sink = self.sink.take().unwrap_or_else(|| Box::new(Drain));
+        if let Some(volume) = &self.volume {
+            sink = volume.applied(sink);
+        }
         sink.start().await?;
         let sink = Arc::new(Mutex::new(sink));
         let voice = self.audible.then(|| Arc::new(RecordedVoice::new(sink.clone(), language)));
