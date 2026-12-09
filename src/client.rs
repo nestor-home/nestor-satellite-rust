@@ -546,6 +546,7 @@ impl Satellite {
             token: token.to_owned(),
             device_id: self.manifest.device().id().to_owned(),
             body: self.body.clone(),
+            engagement: self.shared.engagement.clone(),
             backoff: self.backoff.clone(),
         };
         let audio = granted(protocol::AUDIO_CAPTURE) || granted(protocol::AUDIO_PLAYBACK);

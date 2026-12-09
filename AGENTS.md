@@ -183,7 +183,9 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
 
 19. **Only the core names ICE servers** (R1, `voice.rs`): every new peer connection, the voice's and
    each session's, uses exactly the servers of `welcome.ice`, then of each `intent.ice`, with their
-   `username` and `credential`; a connection already open keeps its own (no renegotiation). There is
+   `username` and `credential`; a session already open keeps its own. The voice's connection is made
+   again through newer servers once nothing occupies the device (`Engagement::at_rest`: asleep, no
+   call, view, picture or tool), at once when it rests already, never during a conversation. There is
    no ICE option in the builder nor the CLI. webrtc-rs reaches STUN and TURN over plain UDP only:
    `stuns:`, `turns:`, `?transport=tcp`, and any URL its own parser refuses (or a TURN URL without
    credentials) are skipped, so one bad entry never fails a connection; each is said once

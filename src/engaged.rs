@@ -5,12 +5,16 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use tokio::sync::watch;
+
 use crate::body::{Body, NoBody, Use};
 
 /// The uses of the device, counted (two pictures, three tools at once).
 pub(crate) struct Engagement {
     body: Arc<dyn Body>,
     state: Mutex<State>,
+    /// Nothing occupies the device.
+    rest: watch::Sender<bool>,
 }
 
 #[derive(Default)]
@@ -32,7 +36,13 @@ impl Default for Engagement {
 
 impl Engagement {
     pub(crate) fn new(body: Arc<dyn Body>) -> Self {
-        Self { body, state: Mutex::new(State::default()) }
+        Self { body, state: Mutex::new(State::default()), rest: watch::Sender::new(true) }
+    }
+
+    /// Until nothing occupies the device: at once when nothing does.
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))] // only the voice waits for it
+    pub(crate) async fn at_rest(&self) {
+        let _ = self.rest.subscribe().wait_for(|rest| *rest).await;
     }
 
     /// The uses now.
@@ -74,6 +84,7 @@ impl Engagement {
         if state.held.contains_key(&of) == before {
             return;
         }
+        self.rest.send_replace(state.held.is_empty());
         let set = state.held.keys().copied().collect();
         state.untold.push_back(set);
         if std::mem::replace(&mut state.telling, true) {
