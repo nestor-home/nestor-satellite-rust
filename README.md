@@ -23,7 +23,7 @@ Nestor server.
 Capabilities follow what the satellite is given: a text display declares `text.display`,
 `text_input()` declares `text.input`, a microphone `audio.capture`, a speaker `audio.playback`, a
 voice activity detector `audio.speech_activity`, a camera `video.capture`, a media indicator
-`media.indicator`, tools `device.tools`, and a speaker or `expression.emotion` `device.acknowledge`.
+`media.indicator`, tools or a speaker (its built-in `volume` tool) `device.tools`, and a speaker or `expression.emotion` `device.acknowledge`.
 
 A screen with a keyboard, no WebRTC:
 
@@ -175,6 +175,18 @@ The SDK answers each call once: the handler's text (cut to 8,000 characters), or
 ("this device has no tool <name>"), refused arguments, a handler that panics, tools the household did
 not allow, or a handler still running after 9 s (Nestor waits 10) answer with an error. A handler
 past its time is not cut: the device stays engaged in `Use::Tool` until it ends.
+
+A device with a speaker (`--features voice`) has one tool built in, `volume`: the assistant turns
+the sound up or down by 15, or sets it from 0 to 100 (`{"change": "set", "level": 40}`). The level
+is a gain on everything the speaker plays (Nestor's voice, a call, the chime, the device code), 100
+by default, and is kept next to the token across restarts. The driver reads and changes it too,
+from hardware buttons for instance; an application tool named `volume` is refused:
+
+```rust
+let satellite = Satellite::builder(core, manifest, tokens).sink(Speaker::new()).build()?;
+let volume = satellite.volume().expect("a speaker"); // a handle, usable while the satellite runs
+volume_up_button.on_press(move || { volume.set(volume.level().saturating_add(15)); });
+```
 
 A camera (`--features video`) is filmed only in a session a person opens in Nestor, and a
 microphone with a speaker also takes calls. The SDK keeps the rules itself: it connects only when its

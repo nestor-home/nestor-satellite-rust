@@ -47,6 +47,8 @@ src/
 ├── engaged.rs    Engagement: what occupies the device (voice, call, live, snapshot, tool), told to
 │                 Body::engaged as one set each time it changes
 ├── tools.rs      Tool, Risk, ToolSpec, Tools: the device's tools (device.tools), each call answered once
+├── volume.rs     Volume: the speaker's level, a gain on all it plays, kept with the token; the built-in
+│                 tool `volume` (feature `voice`)
 ├── text.rs       TextDisplay: where the assistant's words are shown (text.display)
 ├── update.rs     Updater: the driver's own software, reported and installed on request (device.update)
 ├── sessions.rs   MediaSessions: rules M1-M3, M5, M6 of media sessions (every build), VoiceHold, MediaIndicator
@@ -121,7 +123,7 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    `PairingMethod` here, so no path declares it.
 12. **Capabilities follow what is given.** `text.display` from a `TextDisplay`, `text.input` from
    `text_input()`, `audio.capture` from a source, `audio.playback` from a sink, `audio.speech_activity`
-   from a `vad`, `device.tools` from a `Tool` (the manifest lists them), `device.update` from
+   from a `vad`, `device.tools` from a `Tool` or a sink (the manifest lists them, `volume` built in), `device.update` from
    an `Updater`, `video.capture` from a `Camera`, `media.indicator` from a `MediaIndicator`. A manifest declaring one of them without it is refused (`Error::NotProvided`).
 13. **The core never chooses what is installed.** An `Updater` asks the software's own source; the
    satellite installs only the newer version it found and reported, never one the core names, never
@@ -166,6 +168,10 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    of type object, checked against the meta-schema when the tool is made. `Use::Tool` is held only
    while the handler runs, past the 9 s too, until it really ends. Names, limits and texts are the
    same in every Nestor SDK.
+   A sink brings the built-in tool `volume` (`volume.rs`; name, schema, risk `write`, step 15, texts
+   and the linear gain the same in every Nestor SDK), refused to an application. Its level wraps the
+   sink once in `VoiceSetup::open`, so everything played goes through it, and is kept as `volume` in
+   the token file (omitted at 100, kept when the token is forgotten).
 18. **`intent.acknowledge`** (`device.acknowledge`, declared by the SDK with a speaker or
    `expression.emotion`, refused by hand otherwise) calls `Body::acknowledge` and, with a speaker
    allowed `audio.playback`, plays the bundled chime, never over anything: skipped while the

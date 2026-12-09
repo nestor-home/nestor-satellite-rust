@@ -112,11 +112,13 @@ impl TokenStore {
     }
 
     /// The level of `device_id`'s speaker (0 to 100) kept for `core`, if one was set.
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))] // the level of a speaker
     pub(crate) fn volume(&self, core: &str, device_id: &str) -> Option<u8> {
         self.read(core, device_id)?.volume.map(|level| level.min(100))
     }
 
     /// Keep the level of `device_id`'s speaker; the default (100) is not written.
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))] // the level of a speaker
     pub(crate) fn set_volume(&self, core: &str, device_id: &str, level: u8) -> io::Result<()> {
         self.change(core, device_id, |saved| saved.volume = (level < 100).then_some(level))
     }
@@ -732,6 +734,18 @@ mod tests {
         assert_eq!(store.refusal("http://core", "a", &other), None);
         let file = fs::read_to_string(store.path()).unwrap();
         assert!(!file.contains("K7QF2M9X") && file.contains(&code.digest()), "{file}");
+    }
+
+    #[test]
+    fn the_speaker_s_level_outlives_a_forgotten_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = TokenStore::new(dir.path().join("state.json"));
+        store.save("http://core", "a", "nst1_secret").unwrap();
+        store.set_volume("http://core", "a", 30).unwrap();
+        store.forget().unwrap();
+        assert_eq!(store.load("http://core", "a"), None);
+        assert_eq!(store.volume("http://core", "a"), Some(30));
+        assert_eq!(store.volume("http://core", "b"), None, "another device's");
     }
 
     #[cfg(unix)]
