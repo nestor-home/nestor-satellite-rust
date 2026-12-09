@@ -55,3 +55,5 @@ wake-word-degraded = Wake word "{ $word }", heard by { $engine ->
         [keywords] keyword spotting
        *[none] nothing: woken by hand only
     } ({ $error }).
+
+tool-failed = The tool { $name } failed: { $error }

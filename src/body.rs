@@ -5,7 +5,47 @@
 //! (a task or thread of the driver's own). Physical safety (limits, watchdogs) lives in the
 //! driver and never depends on the link being up.
 
-use crate::protocol::{Behavior, Expression, Waking};
+use std::collections::BTreeSet;
+use std::fmt;
+
+use crate::protocol::{Behavior, Expression};
+
+/// What occupies the device now ([`Body::engaged`]): the SDK keeps track of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Use {
+    /// Awake: its microphone goes to the core.
+    Voice,
+    /// A call a person opened through it.
+    Call,
+    /// A person watches through its camera (a session without a call).
+    Live,
+    /// A still picture is being taken.
+    Snapshot,
+    /// A tool of the device is running.
+    Tool,
+}
+
+impl Use {
+    /// Every use.
+    pub const ALL: [Self; 5] = [Self::Voice, Self::Call, Self::Live, Self::Snapshot, Self::Tool];
+
+    /// Its name (`"voice"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Voice => "voice",
+            Self::Call => "call",
+            Self::Live => "live",
+            Self::Snapshot => "snapshot",
+            Self::Tool => "tool",
+        }
+    }
+}
+
+impl fmt::Display for Use {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
 
 /// The device's body, as the core drives it.
 pub trait Body: Send + Sync + 'static {
@@ -32,9 +72,14 @@ pub trait Body: Send + Sync + 'static {
     /// The link to the core came up (welcomed) or went down.
     fn connected(&self, _up: bool) {}
 
-    /// The microphone fell asleep (only silence goes to the core) or woke (it goes to the core: show
-    /// that it listens).
-    fn waking(&self, _state: Waking) {}
+    /// What occupies the device changed: `uses` is the whole set now (awake, in a call, watched, a
+    /// picture taken, a tool running). Called only when it changes. A robot raises its head while it
+    /// is not empty and lowers it once it is.
+    fn engaged(&self, _uses: &BTreeSet<Use>) {}
+
+    /// A quick action the person asked for succeeded (`intent.acknowledge`): show it briefly (a nod,
+    /// a blink), say nothing. With a speaker, the SDK also plays a short chime.
+    fn acknowledge(&self) {}
 }
 
 /// A body that does nothing: a speaker without lights or motors.

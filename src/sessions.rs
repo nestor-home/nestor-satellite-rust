@@ -30,7 +30,9 @@ use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 use crate::body::Body;
+use crate::body::Use;
 use crate::client::Backoff;
+use crate::engaged::Engagement;
 use crate::error::Result;
 use crate::i18n::Language;
 use crate::wire::{self, MediaIntent, MediaOpen};
@@ -150,6 +152,7 @@ struct Inner {
     reply: mpsc::UnboundedSender<String>,
     voice: Arc<VoiceHold>,
     indicator: Option<Arc<dyn MediaIndicator>>,
+    engagement: Arc<Engagement>,
     language: Language,
     state: StdMutex<State>,
 }
@@ -171,10 +174,11 @@ impl MediaSessions {
         reply: mpsc::UnboundedSender<String>,
         voice: Arc<VoiceHold>,
         indicator: Option<Arc<dyn MediaIndicator>>,
+        engagement: Arc<Engagement>,
         language: Language,
     ) -> Self {
         let state = StdMutex::new(State::default());
-        let inner = Arc::new(Inner { means, reply, voice, indicator, language, state });
+        let inner = Arc::new(Inner { means, reply, voice, indicator, engagement, language, state });
         Self { inner, tasks: StdMutex::new(JoinSet::new()) }
     }
 
@@ -226,10 +230,12 @@ impl MediaSessions {
             state.live.insert(opening.session.clone(), stop);
         }
         inner.indicate();
+        let engaged = inner.engagement.hold(if opening.audio { Use::Call } else { Use::Live });
         // From the moment it was asked, by the device's own clock.
         let deadline = Instant::now() + Duration::from_secs(u64::from(opening.max_s));
         let inner = inner.clone();
         self.spawn(async move {
+            let _engaged = engaged;
             if opening.audio {
                 inner.voice.hold().await;
             }
@@ -255,8 +261,10 @@ impl MediaSessions {
         };
         inner.state().pictures += 1;
         inner.indicate();
+        let engaged = inner.engagement.hold(Use::Snapshot);
         let inner = inner.clone();
         self.spawn(async move {
+            let _engaged = engaged;
             let sent = match still().await {
                 Ok(jpeg) => wire::snapshot(&of, &jpeg).map_err(Into::into),
                 Err(error) => Err(error),
@@ -346,6 +354,13 @@ mod tests {
         shown: StdMutex<Vec<bool>>,
         offers: AtomicUsize,
         hangups: Arc<AtomicUsize>,
+        engaged: StdMutex<Vec<Vec<Use>>>,
+    }
+
+    impl Body for Seen {
+        fn engaged(&self, uses: &std::collections::BTreeSet<Use>) {
+            self.engaged.lock().unwrap().push(uses.iter().copied().collect());
+        }
     }
 
     /// Counts the voice hung up: dropped with the voice's task.
@@ -366,6 +381,9 @@ mod tests {
         }
         fn shown(&self) -> Vec<bool> {
             self.shown.lock().unwrap().clone()
+        }
+        fn engaged(&self) -> Vec<Vec<Use>> {
+            self.engaged.lock().unwrap().clone()
         }
     }
 
@@ -406,7 +424,9 @@ mod tests {
         let (reply, replies) = mpsc::unbounded_channel();
         let indicator = move |active: bool| on_show.shown.lock().unwrap().push(active);
         let means = Means { films, calls, connect: Some(connect), still: Some(still) };
-        let sessions = MediaSessions::new(means, reply, voice.clone(), Some(Arc::new(indicator)), Language::En);
+        let engagement = Arc::new(Engagement::new(seen.clone()));
+        let indicator = Some(Arc::new(indicator) as Arc<dyn MediaIndicator>);
+        let sessions = MediaSessions::new(means, reply, voice.clone(), indicator, engagement, Language::En);
         Link { seen, sessions, voice, replies }
     }
 
@@ -454,6 +474,7 @@ mod tests {
             link.seen.connected().iter().map(|c| c.split(' ').next().unwrap().to_owned()).collect();
         connected.sort();
         assert_eq!(connected, ["first", "watch"], "a second call is refused, watching meanwhile is not");
+        assert_eq!(Seen::engaged(&link.seen).last(), Some(&vec![Use::Call, Use::Live]));
     }
 
     #[tokio::test(start_paused = true)]
@@ -477,6 +498,7 @@ mod tests {
         assert_eq!(link.seen.ended(), ["told", "timed", "linked"]);
         assert!(closing.elapsed() < Duration::from_secs(1), "at once, not at its time limit");
         assert_eq!(link.seen.shown(), [true, false], "on before the first connected, off after the last");
+        assert_eq!(Seen::engaged(&link.seen), [vec![Use::Live], vec![]], "watched from the first to the last");
     }
 
     #[tokio::test]
@@ -506,5 +528,6 @@ mod tests {
         assert_eq!(sent["payload"]["jpeg"], "/9j/2Q==");
         settle().await;
         assert_eq!(link.seen.shown(), [true, false]);
+        assert_eq!(Seen::engaged(&link.seen), [vec![Use::Snapshot], vec![]]);
     }
 }

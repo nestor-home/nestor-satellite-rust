@@ -7,7 +7,9 @@
 //! still pictures, follow the rules of [`crate::sessions`]. The microphone goes to the core only
 //! while the device is awake, from its wake word or [`Observer::wake`] to the core's `intent.sleep`
 //! (`crate::wake`); the word is the household's, given by the core (`crate::words`). With an [`Updater`], it reports and installs newer versions of its software
-//! ([`crate::update`]).
+//! ([`crate::update`]). With [`Tool`]s, it answers the assistant's calls ([`crate::tools`]). What
+//! occupies the device (awake, a call, a live view, a picture, a tool) is told to the body as one set
+//! ([`Body::engaged`]).
 
 use std::collections::{BTreeSet, HashSet};
 use std::future::{Future, pending};
@@ -26,15 +28,17 @@ use tracing::{debug, info, warn};
 
 #[cfg(feature = "voice")]
 use crate::audio::{AudioSink, AudioSource, Drain, ToneSource};
-use crate::body::{Body, NoBody};
+use crate::body::{Body, NoBody, Use};
 use crate::codes::{Enrollment, EnrollmentCode, base_url};
 use crate::dispatch::{Dispatcher, Outcome};
+use crate::engaged::Engagement;
 use crate::error::{Error, Result};
 use crate::i18n::{CORE_UNREACHABLE, Language};
 use crate::pairing::{Display, Enroller, Handed, Pairing, Presenter, TokenStore, Voice, code_for};
 use crate::protocol::{self, EnrollmentMethod, Manifest, PairingMethod, Waking};
 use crate::sessions::{MediaIndicator, MediaLink, MediaSessions, VoiceHold};
 use crate::text::TextDisplay;
+use crate::tools::{TOOL_TIMEOUT, Tool, Tools};
 use crate::update::{GRACE, Restart, Updater, Updates};
 use crate::voice::{Audio, Fetch, Gate, RecordedVoice, VoiceSetup};
 #[cfg(feature = "voice")]
@@ -80,6 +84,7 @@ pub struct Satellite {
     link_silence: Duration,
     shared: Arc<Shared>,
     updates: Option<Arc<Updates>>,
+    tools: Arc<Tools>,
 }
 
 /// Configures a [`Satellite`].
@@ -92,6 +97,7 @@ pub struct SatelliteBuilder {
     updater: Option<Arc<dyn Updater>>,
     restart: Option<Restart>,
     update_grace: Duration,
+    tools: Vec<Tool>,
 }
 
 impl Satellite {
@@ -120,6 +126,7 @@ impl Satellite {
                 link_silence: LINK_SILENCE,
                 shared: Arc::new(Shared::default()),
                 updates: None,
+                tools: Arc::new(Tools::default()),
             },
             enrollment: None,
             accepted: BTreeSet::new(),
@@ -127,6 +134,7 @@ impl Satellite {
             updater: None,
             restart: None,
             update_grace: GRACE,
+            tools: Vec::new(),
         }
     }
 
@@ -170,12 +178,8 @@ impl Satellite {
         let http = Client::builder().timeout(Duration::from_secs(10)).build()?;
         let language = self.presenter.language;
         let (mut audio, hearing) = self.voice.open(language).await?;
-        let wiring: Arc<dyn Outlet> = Arc::new(Wiring {
-            shared: self.shared.clone(),
-            body: self.body.clone(),
-            voice: audio.recorded(),
-            language,
-        });
+        let wiring: Arc<dyn Outlet> =
+            Arc::new(Wiring { shared: self.shared.clone(), voice: audio.recorded(), language });
         audio.gate = hearing.as_ref().map(|hearing| Gate::new(hearing, wiring.clone(), language));
         self.shared.set_gate(audio.gate.clone());
         let session = Session { http: &http, audio: &audio };
@@ -295,8 +299,13 @@ impl Satellite {
         let (mut write, mut read) = socket.split();
         write.send(Frame::text(wire::hello(&self.manifest, token).to_string())).await?;
 
-        let mut dispatcher =
-            Dispatcher::new(Arc::new(Announced { body: self.body.clone(), language: self.presenter.language }));
+        let announced = Announced {
+            body: self.body.clone(),
+            language: self.presenter.language,
+            chime: session.audio.recorded(),
+            shared: self.shared.clone(),
+        };
+        let mut dispatcher = Dispatcher::new(Arc::new(announced));
         if let Some(text) = &self.text {
             dispatcher = dispatcher.with_text(text.clone());
         }
@@ -321,6 +330,21 @@ impl Satellite {
                             Outcome::Reply(reply) => Some(reply),
                             Outcome::Update { reply, version } => {
                                 self.update(version, &outbox, &installed, &mut tasks);
+                                Some(reply)
+                            }
+                            Outcome::ToolCall { reply, call } => {
+                                if self.shared.allows(protocol::TOOLS) {
+                                    let (tools, outbox) = (self.tools.clone(), outbox.clone());
+                                    let language = self.presenter.language;
+                                    let engaged = self.shared.engagement.hold(Use::Tool);
+                                    tasks.spawn(async move {
+                                        let _engaged = engaged;
+                                        let _ = outbox.send(tools.call(call, TOOL_TIMEOUT, language).await.to_string());
+                                        Ok(())
+                                    });
+                                } else {
+                                    debug!("intent.tool.call without device.tools allowed: ignored");
+                                }
                                 Some(reply)
                             }
                             Outcome::WakeWord { reply, setting } => {
@@ -524,8 +548,14 @@ impl Satellite {
         let films = granted(protocol::VIDEO_CAPTURE);
         let calls = granted(protocol::AUDIO_CAPTURE) && granted(protocol::AUDIO_PLAYBACK);
         let means = session.audio.media(&link, films, calls);
-        let sessions =
-            MediaSessions::new(means, outbox.clone(), voice.clone(), self.indicator.clone(), self.presenter.language);
+        let sessions = MediaSessions::new(
+            means,
+            outbox.clone(),
+            voice.clone(),
+            self.indicator.clone(),
+            self.shared.engagement.clone(),
+            self.presenter.language,
+        );
         (voice, sessions)
     }
 }
@@ -740,6 +770,13 @@ impl SatelliteBuilder {
         self
     }
 
+    /// A tool of the device the assistant may call in the conversations that go through it (at most
+    /// 20, each name once): the satellite declares `device.tools` and lists them in its manifest.
+    pub fn tool(mut self, tool: Tool) -> Self {
+        self.tools.push(tool);
+        self
+    }
+
     /// How often the pairing is polled while waiting for approval (default 1 s).
     pub fn poll_interval(mut self, poll: Duration) -> Self {
         self.satellite.poll = poll;
@@ -781,6 +818,7 @@ impl SatelliteBuilder {
             let tokens = satellite.tokens.path();
             satellite.voice.models = tokens.parent().unwrap_or(std::path::Path::new(".")).join("wake-models");
         }
+        satellite.tools = Arc::new(Tools::new(std::mem::take(&mut self.tools))?);
         let given = self.given();
         let satellite = &mut self.satellite;
         for (capability, provided) in given {
@@ -789,7 +827,7 @@ impl SatelliteBuilder {
             }
         }
         let provided = given.iter().filter(|(_, provided)| *provided).map(|(capability, _)| *capability);
-        satellite.manifest = satellite.manifest.clone().declaring(provided)?;
+        satellite.manifest = satellite.manifest.clone().declaring(provided)?.with_tools(satellite.tools.specs());
 
         let enrollment = match self.enrollment {
             Some(given) => Some(given),
@@ -812,7 +850,8 @@ impl SatelliteBuilder {
         }
         satellite.manifest = satellite.manifest.clone().with_pairing_methods(methods)?;
         let declared = satellite.manifest.capabilities().iter().map(|c| c.name().to_owned()).collect();
-        satellite.shared = Arc::new(Shared { declared, ..Shared::default() });
+        let engagement = Arc::new(Engagement::new(satellite.body.clone()));
+        satellite.shared = Arc::new(Shared { declared, engagement, ..Shared::default() });
         satellite.updates = self.updater.map(|updater| {
             let software = satellite.manifest.software().clone();
             Arc::new(Updates::new(updater, software, satellite.tokens.path(), self.restart, self.update_grace))
@@ -821,7 +860,7 @@ impl SatelliteBuilder {
     }
 
     /// The capabilities the builder declares, and whether it was given what carries each out.
-    fn given(&self) -> [(&'static str, bool); 8] {
+    fn given(&self) -> [(&'static str, bool); 9] {
         let satellite = &self.satellite;
         let voice = satellite.voice.given();
         [
@@ -833,6 +872,7 @@ impl SatelliteBuilder {
             (protocol::AUDIO_CAPTURE, voice.microphone),
             (protocol::AUDIO_PLAYBACK, voice.speaker),
             (protocol::SPEECH_ACTIVITY, voice.speech_activity),
+            (protocol::TOOLS, !satellite.tools.is_empty()),
         ]
     }
 }
@@ -847,10 +887,14 @@ fn from_env() -> Result<Option<Enrollment>> {
     Ok(None)
 }
 
-/// The driver's body, with identify requests said in the log too (a person looks for the device).
+/// The driver's body, with identify requests said in the log too (a person looks for the device),
+/// and a quick action acknowledged with a chime when the device has a speaker allowed.
 struct Announced {
     body: Arc<dyn Body>,
     language: Language,
+    /// The bundled voice, through a real speaker.
+    chime: Option<Arc<RecordedVoice>>,
+    shared: Arc<Shared>,
 }
 
 impl Body for Announced {
@@ -878,6 +922,13 @@ impl Body for Announced {
     fn connected(&self, up: bool) {
         self.body.connected(up);
     }
+
+    fn acknowledge(&self) {
+        self.body.acknowledge();
+        if let Some(chime) = self.chime.as_ref().filter(|_| self.shared.allows(protocol::AUDIO_PLAYBACK)) {
+            chime.acknowledge();
+        }
+    }
 }
 
 /// What a satellite was given to talk aloud and film with, which declares its capabilities.
@@ -903,7 +954,6 @@ pub(crate) trait Outlet: Send + Sync + 'static {
 /// What the microphone's waking tells the link, the body and the people around.
 struct Wiring {
     shared: Arc<Shared>,
-    body: Arc<dyn Body>,
     /// The bundled voice, through a real speaker.
     voice: Option<Arc<RecordedVoice>>,
     language: Language,
@@ -929,7 +979,7 @@ impl Outlet for Wiring {
     }
 
     fn changed(&self, state: Waking) {
-        self.body.waking(state);
+        self.shared.engagement.set(Use::Voice, state == Waking::Awake);
     }
 }
 
@@ -960,9 +1010,10 @@ impl Observer {
         Ok(self.gate()?.is_some_and(|gate| gate.cancel()))
     }
 
-    /// Where the microphone stands: asleep or awake.
-    pub fn waking(&self) -> Waking {
-        self.shared.gate().map_or(Waking::Asleep, |gate| gate.waking())
+    /// What occupies the device now (awake, a call, a live view, a picture, a tool): the set
+    /// [`Body::engaged`] last heard.
+    pub fn engaged(&self) -> BTreeSet<Use> {
+        self.shared.engagement.uses()
     }
 
     /// The microphone's gate while the satellite runs; an error when it has no microphone.
@@ -1034,6 +1085,8 @@ struct Shared {
     connections: AtomicUsize,
     /// The microphone, while the satellite runs.
     gate: StdMutex<Option<Arc<Gate>>>,
+    /// What occupies the device, told to the body.
+    engagement: Arc<Engagement>,
 }
 
 impl Shared {

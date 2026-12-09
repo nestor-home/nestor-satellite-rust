@@ -1,9 +1,10 @@
 //! Messages on the link: one JSON envelope `{"type", "id", "at", "payload"}` per WebSocket text frame.
 //!
 //! The satellite sends `hello` first, then `ack`s, observations (`observation.wake`,
-//! `observation.wake.cancelled` and `observation.wake_word` included), typed text, `update.status`
-//! and `media.snapshot`; the core sends `welcome` and `intent.*` (`intent.media.*`, `intent.listen`,
-//! `intent.sleep` and `intent.wake_word` included).
+//! `observation.wake.cancelled`, `observation.wake_word` and `observation.tool.result` included),
+//! typed text, `update.status` and `media.snapshot`; the core sends `welcome` and `intent.*`
+//! (`intent.media.*`, `intent.listen`, `intent.sleep`, `intent.wake_word`, `intent.tool.call` and
+//! `intent.acknowledge` included).
 //! Decoding is as strict as the server's: exactly the four envelope keys,
 //! an id of 1 to 64 characters, an ISO 8601 time, and a payload without unknown fields. A message
 //! *type* this SDK does not know is not an error, though ([`Message::Unknown`]): a newer core does
@@ -16,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::protocol::{Behavior, Expression, Manifest, ProtocolError, SleepReason, WakeBy, WakeEngine};
+use crate::protocol::{Behavior, Expression, Manifest, ProtocolError, WakeBy, WakeEngine};
 
 /// `hello`: the first message of a link, the device's manifest and its token.
 pub const HELLO: &str = "hello";
@@ -37,6 +38,8 @@ pub const WAKE_CANCELLED: &str = "observation.wake.cancelled";
 pub const WAKE_WORD: &str = "observation.wake_word";
 /// `update.status`: where the device's own software stands.
 pub const UPDATE_STATUS: &str = "update.status";
+/// `observation.tool.result`: what a tool of the device gave, or why it did not.
+pub const TOOL_RESULT: &str = "observation.tool.result";
 /// `media.snapshot`: a still picture the core asked for.
 pub const MEDIA_SNAPSHOT: &str = "media.snapshot";
 /// `welcome`: the core's answer to `hello`.
@@ -65,6 +68,10 @@ pub const INTENT_LISTEN: &str = "intent.listen";
 pub const INTENT_SLEEP: &str = "intent.sleep";
 /// `intent.wake_word`: the household's wake word or its model changed.
 pub const INTENT_WAKE_WORD: &str = "intent.wake_word";
+/// `intent.tool.call`: the assistant calls a tool of the device.
+pub const INTENT_TOOL_CALL: &str = "intent.tool.call";
+/// `intent.acknowledge`: a quick action succeeded; show it briefly, say nothing.
+pub const INTENT_ACKNOWLEDGE: &str = "intent.acknowledge";
 
 /// At most this many characters typed in one `input.text`.
 pub const MAX_INPUT_TEXT: usize = 4_000;
@@ -82,6 +89,12 @@ pub const MAX_WAKE_ERROR: usize = 500;
 pub const MAX_WAKE_VARIANTS: usize = 10;
 /// The sensitivity of a wake word when none is given: the middle.
 pub const DEFAULT_WAKE_SENSITIVITY: f64 = 0.5;
+/// At most this many characters in a tool call's id.
+pub const MAX_CALL_ID: usize = 64;
+/// At most this many characters in what a tool gave (`output`): more is cut.
+pub const MAX_TOOL_OUTPUT: usize = 8_000;
+/// At most this many characters in why a tool did not answer (`error`): more is cut.
+pub const MAX_TOOL_ERROR: usize = 500;
 /// At most this many characters of base64 in a `media.snapshot`: about 3 MB of JPEG.
 pub const MAX_SNAPSHOT: usize = 4_000_000;
 
@@ -162,16 +175,29 @@ pub fn wake_listen() -> Value {
 /// could not be used (`error`, cut to 500 characters; absent when nothing went wrong).
 pub fn wake_word_engine(word: &str, engine: WakeEngine, error: Option<&str>) -> Result<Value, ProtocolError> {
     checked_word(word)?;
-    let error = error.map(|error| {
-        let error = error.trim();
-        let error = if error.is_empty() { "unknown error" } else { error };
-        error.chars().take(MAX_WAKE_ERROR).collect::<String>()
-    });
+    let error = error.map(|error| problem(error, MAX_WAKE_ERROR, "unknown error"));
     let mut payload = json!({ "word": word, "engine": engine.as_str() });
     if let Some(error) = error {
         payload["error"] = json!(error);
     }
     Ok(envelope(WAKE_WORD, payload))
+}
+
+/// What went wrong, trimmed and cut to `max` characters; `fallback` when nothing is said.
+fn problem(error: &str, max: usize, fallback: &str) -> String {
+    let error = error.trim();
+    let error = if error.is_empty() { fallback } else { error };
+    error.chars().take(max).collect()
+}
+
+/// `observation.tool.result {call_id, output | error}`: what the tool of the call `call_id` gave
+/// (`Ok`, cut to 8,000 characters) or why it did not (`Err`, cut to 500).
+pub fn tool_result(call_id: &str, answer: Result<&str, &str>) -> Value {
+    let payload = match answer {
+        Ok(output) => json!({ "call_id": call_id, "output": output.chars().take(MAX_TOOL_OUTPUT).collect::<String>() }),
+        Err(error) => json!({ "call_id": call_id, "error": problem(error, MAX_TOOL_ERROR, "failed") }),
+    };
+    envelope(TOOL_RESULT, payload)
 }
 
 fn checked_word(word: &str) -> Result<(), ProtocolError> {
@@ -368,6 +394,22 @@ pub enum Intent {
     Wake(WakeIntent),
     /// The household's wake word or its model changed.
     WakeWord(WakeSetting),
+    /// The assistant calls a tool of the device: answer with [`tool_result`].
+    ToolCall(ToolCall),
+    /// A quick action succeeded: show it briefly (a nod, a chime), say nothing.
+    Acknowledge,
+}
+
+/// A call of a tool of the device (`intent.tool.call`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ToolCall {
+    /// The call's id (1 to 64 characters), which the result refers to.
+    pub call_id: String,
+    /// The tool's name.
+    pub name: String,
+    /// Its arguments, as the tool's parameters describe them.
+    pub arguments: Map<String, Value>,
 }
 
 /// What the core asks of the device's microphone (rules W4, W5).
@@ -376,9 +418,9 @@ pub enum WakeIntent {
     /// Listen for the answer to what the core just said aloud (`intent.listen`): taken only right
     /// after its voice played (W5).
     Listen,
-    /// Back to sleep (`intent.sleep`), whatever the reason: one a newer core added is `None` and
-    /// still puts it to sleep.
-    Sleep(Option<SleepReason>),
+    /// Back to sleep (`intent.sleep`), whatever the reason the core gives (the conversation ended,
+    /// or nothing was said to the assistant): the device does the same for every one.
+    Sleep,
 }
 
 /// What a person asks of the device's camera, microphone and speaker, through the core.
@@ -534,14 +576,30 @@ pub fn decode(data: Value) -> Result<Received, ProtocolError> {
             Message::Intent(Intent::Wake(WakeIntent::Listen))
         }
         INTENT_SLEEP => {
-            let p: SleepPayload = payload_of(&message_type, payload)?;
-            let reason = serde_json::from_value(p.reason).ok();
-            Message::Intent(Intent::Wake(WakeIntent::Sleep(reason)))
+            let _: SleepPayload = payload_of(&message_type, payload)?;
+            Message::Intent(Intent::Wake(WakeIntent::Sleep))
         }
         INTENT_WAKE_WORD => {
             let setting: WakeSetting = payload_of(&message_type, payload)?;
             setting.check(&message_type)?;
             Message::Intent(Intent::WakeWord(setting))
+        }
+        INTENT_TOOL_CALL => {
+            let call: ToolCall = payload_of(&message_type, payload)?;
+            let length = call.call_id.chars().count();
+            if !(1..=MAX_CALL_ID).contains(&length) {
+                return Err(ProtocolError::new(format!(
+                    "{message_type}.call_id has 1 to {MAX_CALL_ID} characters, not {length}"
+                )));
+            }
+            if !crate::tools::is_tool_name(&call.name) {
+                return Err(ProtocolError::new(format!("{message_type}.name {:?} is not a tool name", call.name)));
+            }
+            Message::Intent(Intent::ToolCall(call))
+        }
+        INTENT_ACKNOWLEDGE => {
+            let _: EmptyPayload = payload_of(&message_type, payload)?;
+            Message::Intent(Intent::Acknowledge)
         }
         _ => Message::Unknown(message_type),
     };
@@ -582,6 +640,7 @@ struct UpdatePayload {
 #[serde(deny_unknown_fields)]
 struct SleepPayload {
     /// Any value: a reason a newer core added still puts the device to sleep.
+    #[allow(dead_code)] // required, never read
     reason: Value,
 }
 
@@ -701,13 +760,27 @@ mod tests {
         );
         assert_eq!(
             nestor(&message(INTENT_SLEEP, json!({"reason": "no_speech"}))).message,
-            Message::Intent(Intent::Wake(WakeIntent::Sleep(Some(SleepReason::NoSpeech))))
+            Message::Intent(Intent::Wake(WakeIntent::Sleep))
         );
         assert_eq!(
             nestor(&message(INTENT_SLEEP, json!({"reason": "bedtime"}))).message,
-            Message::Intent(Intent::Wake(WakeIntent::Sleep(None))),
+            Message::Intent(Intent::Wake(WakeIntent::Sleep)),
             "a reason from a newer core still puts it to sleep"
         );
+        let Value::Object(arguments) = json!({"direction": "left"}) else { unreachable!() };
+        assert_eq!(
+            nestor(&message(
+                INTENT_TOOL_CALL,
+                json!({"call_id": "c-1", "name": "look_toward", "arguments": arguments})
+            ))
+            .message,
+            Message::Intent(Intent::ToolCall(ToolCall {
+                call_id: "c-1".into(),
+                name: "look_toward".into(),
+                arguments
+            }))
+        );
+        assert_eq!(nestor(&message(INTENT_ACKNOWLEDGE, json!({}))).message, Message::Intent(Intent::Acknowledge));
         assert_eq!(
             nestor(&message(INTENT_TEXT, json!({"text": "Il fait 21 °C."}))).message,
             Message::Intent(Intent::Text { text: "Il fait 21 °C.".into(), last: true }),
@@ -782,7 +855,14 @@ mod tests {
             message(INTENT_MEDIA_SNAPSHOT, json!({"size": 1})),
             message(INTENT_LISTEN, json!({"seconds": 5})),
             message(INTENT_SLEEP, json!({})),
-            message(INTENT_SLEEP, json!({"reason": "answered", "extra": 1})),
+            message(INTENT_SLEEP, json!({"reason": "ended", "extra": 1})),
+            message(INTENT_TOOL_CALL, json!({"call_id": "c", "name": "nod"})),
+            message(INTENT_TOOL_CALL, json!({"call_id": "", "name": "nod", "arguments": {}})),
+            message(INTENT_TOOL_CALL, json!({"call_id": "c".repeat(65), "name": "nod", "arguments": {}})),
+            message(INTENT_TOOL_CALL, json!({"call_id": "c", "name": "Nod", "arguments": {}})),
+            message(INTENT_TOOL_CALL, json!({"call_id": "c", "name": "nod", "arguments": []})),
+            message(INTENT_TOOL_CALL, json!({"call_id": "c", "name": "nod", "arguments": {}, "risk": "read"})),
+            message(INTENT_ACKNOWLEDGE, json!({"sound": true})),
             json!({"type": "intent.beat", "id": "m", "at": "2026-10-30T12:00:00Z"}).to_string(),
             json!({"type": "intent.beat", "id": "m", "at": "2026-10-30T12:00:00Z", "payload": {}, "x": 1}).to_string(),
             json!({"type": "intent.beat", "id": "", "at": "2026-10-30T12:00:00Z", "payload": {}}).to_string(),
@@ -820,6 +900,10 @@ mod tests {
         assert!(wake_word(&"é".repeat(65), 0.9).is_err());
         assert!(wake_word("hey jarvis", 1.2).is_err());
         assert_eq!(wake_cancelled()["payload"], json!({}));
+        assert_eq!(tool_result("c-1", Ok(""))["payload"], json!({"call_id": "c-1", "output": ""}));
+        assert_eq!(tool_result("c-1", Err(" "))["payload"], json!({"call_id": "c-1", "error": "failed"}));
+        let cut = tool_result("c-1", Err(&"é".repeat(501)));
+        assert_eq!(cut["payload"]["error"].as_str().unwrap().chars().count(), MAX_TOOL_ERROR);
         assert_eq!(input_text("Allume le salon")?["payload"], json!({"text": "Allume le salon"}));
         assert!(input_text("").is_err());
         assert!(input_text(&"é".repeat(4_000)).is_ok(), "characters, not bytes");

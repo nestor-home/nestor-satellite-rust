@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+use crate::tools::ToolSpec;
+
 /// The protocol this SDK speaks.
 pub const PROTOCOL: &str = "nestor.satellite/1";
 
@@ -44,6 +46,11 @@ pub const VIDEO_CAPTURE: &str = "video.capture";
 /// The device shows that a session is open (a light, a screen). Declared when the driver gives a
 /// [`MediaIndicator`](crate::MediaIndicator).
 pub const MEDIA_INDICATOR: &str = "media.indicator";
+
+/// The device offers tools of its own to the assistant, in conversations through it
+/// (`intent.tool.call`, `observation.tool.result`). Declared when the driver gives a
+/// [`Tool`](crate::Tool); the manifest lists them.
+pub const TOOLS: &str = "device.tools";
 
 /// At most this many capabilities in a manifest.
 pub const MAX_CAPABILITIES: usize = 32;
@@ -136,16 +143,6 @@ pub enum WakeBy {
     Listen,
 }
 
-/// Why the core puts the device to sleep (`intent.sleep`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SleepReason {
-    /// The answer was played and asks nothing back.
-    Answered,
-    /// Nobody spoke after the wake: a false wake.
-    NoSpeech,
-}
-
 impl WakeBy {
     /// Every way of waking, in the schema's order.
     pub const ALL: [Self; 3] = [Self::Word, Self::Manual, Self::Listen];
@@ -156,19 +153,6 @@ impl WakeBy {
             Self::Word => "word",
             Self::Manual => "manual",
             Self::Listen => "listen",
-        }
-    }
-}
-
-impl SleepReason {
-    /// Every reason, in the schema's order.
-    pub const ALL: [Self; 2] = [Self::Answered, Self::NoSpeech];
-
-    /// The wire name (`"no_speech"`).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Answered => "answered",
-            Self::NoSpeech => "no_speech",
         }
     }
 }
@@ -199,9 +183,9 @@ impl WakeEngine {
     }
 }
 
-/// Where the microphone stands, for the device to show it ([`Body::waking`](crate::Body::waking)).
+/// Where the microphone stands: awake, the device is engaged in [`Use::Voice`](crate::Use::Voice).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum Waking {
+pub(crate) enum Waking {
     /// Only silence goes to the core; the device listens for its word on its own.
     #[default]
     Asleep,
@@ -211,7 +195,8 @@ pub enum Waking {
 
 impl Waking {
     /// Its name (`"asleep"`).
-    pub fn as_str(self) -> &'static str {
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))] // logged by the microphone's gate
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Asleep => "asleep",
             Self::Awake => "awake",
@@ -457,6 +442,7 @@ pub struct Manifest {
     capabilities: Vec<Capability>,
     software: Software,
     pairing_methods: BTreeSet<PairingMethod>,
+    tools: Vec<ToolSpec>,
 }
 
 impl Manifest {
@@ -484,6 +470,7 @@ impl Manifest {
             capabilities,
             software: Software::this(),
             pairing_methods: BTreeSet::from([PairingMethod::EnrollmentProvisioning]),
+            tools: Vec::new(),
         })
     }
 
@@ -513,6 +500,12 @@ impl Manifest {
         Ok(self)
     }
 
+    /// The manifest listing these tools (the builder's).
+    pub(crate) fn with_tools(mut self, tools: Vec<ToolSpec>) -> Self {
+        self.tools = tools;
+        self
+    }
+
     /// Names the software the device runs, when it is not this crate's command: a driver names its
     /// own package, the one an [`Updater`](crate::Updater) installs.
     pub fn with_software(mut self, software: Software) -> Self {
@@ -540,6 +533,11 @@ impl Manifest {
         self.pairing_methods.iter().copied()
     }
 
+    /// The tools the device offers (`device.tools`).
+    pub fn tools(&self) -> &[ToolSpec] {
+        &self.tools
+    }
+
     /// Whether the pairing method is declared.
     pub fn supports(&self, method: PairingMethod) -> bool {
         self.pairing_methods.contains(&method)
@@ -559,6 +557,9 @@ impl Manifest {
         data.insert("software".to_owned(), to_value(&self.software));
         let methods = self.pairing_methods.iter().map(|m| Value::String(m.as_str().to_owned())).collect();
         data.insert("pairing_methods".to_owned(), Value::Array(methods));
+        if !self.tools.is_empty() {
+            data.insert("tools".to_owned(), Value::Array(self.tools.iter().map(to_value).collect()));
+        }
         Value::Object(data)
     }
 }

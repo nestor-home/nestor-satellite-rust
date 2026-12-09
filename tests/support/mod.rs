@@ -363,6 +363,15 @@ impl Body for Outputs {
     fn connected(&self, up: bool) {
         self.note(format!("connected {up}"));
     }
+
+    fn engaged(&self, uses: &BTreeSet<nestor_satellite::Use>) {
+        let uses: Vec<&str> = uses.iter().map(|u| u.as_str()).collect();
+        self.note(format!("engaged [{}]", uses.join(" ")));
+    }
+
+    fn acknowledge(&self) {
+        self.note("acknowledge".into());
+    }
 }
 
 pub fn tokens() -> (tempfile::TempDir, TokenStore) {

@@ -309,6 +309,7 @@ impl Gate {
     }
 
     /// Asleep or awake.
+    #[cfg(test)]
     pub(crate) fn waking(&self) -> Waking {
         self.state().waking
     }
@@ -422,7 +423,7 @@ impl Gate {
     /// asleep and just played the core's voice, confirmed by `observation.wake` (`by: listen`).
     pub(crate) fn handle(&self, intent: WakeIntent) {
         match intent {
-            WakeIntent::Sleep(_) => self.sleep(),
+            WakeIntent::Sleep => self.sleep(),
             WakeIntent::Listen => {
                 let state = self.state();
                 let just_played = state.played_at.is_some_and(|at| at.elapsed() <= LISTEN_AFTER);
@@ -878,7 +879,7 @@ mod tests {
         assert_eq!(read(&mut reader, 4).await, [8, 99, 10, 11], "W3: from the word's delay, at once");
         setup.say(&[99, 12]).await;
         assert_eq!(setup.link.sent().len(), 1, "W4: the word said again while awake changes nothing");
-        setup.gate.handle(WakeIntent::Sleep(None));
+        setup.gate.handle(WakeIntent::Sleep);
         assert_eq!(read(&mut reader, 1).await, [0], "any intent.sleep puts it to sleep");
         assert_eq!(*setup.link.shown.lock().unwrap(), [Waking::Awake, Waking::Asleep]);
     }

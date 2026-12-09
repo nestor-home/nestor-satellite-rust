@@ -1,0 +1,157 @@
+//! The device's tools and quick acknowledgements, over a link to a fake core: each call answered
+//! once, the device engaged while a tool runs, a quick action acknowledged by the body and, with a
+//! speaker, a chime.
+#![allow(clippy::unwrap_used)] // test helpers fail loudly
+
+mod support;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use nestor_satellite::{
+    Device, Error, IDENTIFY, Language, Manifest, Risk, Satellite, SatelliteBuilder, TOOLS, TokenStore, Tool,
+};
+use serde_json::{Value, json};
+use support::{FakeCore, Outputs, envelope, tokens, wait_for};
+use tokio::sync::Semaphore;
+
+fn builder(url: &str, tokens: &TokenStore) -> SatelliteBuilder {
+    let device = Device::new("robot-salon", "reachy-mini", "salon").unwrap();
+    Satellite::builder(url, Manifest::new(device, [IDENTIFY]).unwrap(), tokens.clone()).language(Language::En)
+}
+
+/// `nod` answers once `gate` lets it; `fail` always fails.
+fn tools(gate: Arc<Semaphore>) -> [Tool; 2] {
+    let times = json!({"type": "object", "properties": {"times": {"type": "integer"}}, "required": ["times"]});
+    let nod = Tool::new("nod", "Nod the head.", times, Risk::Write, move |arguments| {
+        let gate = gate.clone();
+        async move {
+            let _ = gate.acquire().await;
+            Ok::<_, String>(format!("nodded {} times", arguments["times"]))
+        }
+    })
+    .unwrap();
+    let fail = Tool::new("fail", "Always fails.", json!({"type": "object"}), Risk::Read, |_| async {
+        Err::<String, _>("the motors are off")
+    })
+    .unwrap();
+    [nod, fail]
+}
+
+fn call(id: &str, name: &str, arguments: Value) -> Value {
+    envelope("intent.tool.call", id, json!({"call_id": id, "name": name, "arguments": arguments}))
+}
+
+#[tokio::test]
+async fn each_call_is_answered_once_and_the_device_is_engaged_while_a_tool_runs() {
+    let script = vec![
+        call("c-1", "nod", json!({"times": 2})),
+        call("c-2", "fail", json!({})),
+        call("c-3", "dance", json!({})),
+        call("c-4", "nod", json!({"times": "twice"})),
+    ];
+    let (url, core) = FakeCore { script, ..Default::default() }.serve().await;
+    let (_dir, tokens) = tokens();
+    tokens.save(&url, "robot-salon", "nst1_p0").unwrap();
+    let gate = Arc::new(Semaphore::new(0));
+    let body = Outputs::default();
+    let [nod, fail] = tools(gate.clone());
+    let satellite = builder(&url, &tokens).body(body.clone()).tool(nod).tool(fail).build().unwrap();
+    let manifest = satellite.manifest().to_json();
+    assert!(manifest["capabilities"].as_array().unwrap().contains(&json!({"name": TOOLS})));
+    assert_eq!(
+        manifest["tools"].as_array().unwrap().iter().map(|t| (&t["name"], &t["risk"])).collect::<Vec<_>>(),
+        [(&json!("fail"), &json!("read")), (&json!("nod"), &json!("write"))]
+    );
+    let answered = || core.received_of("observation.tool.result");
+    let talking = async {
+        wait_for(|| answered().len() == 3).await;
+        assert_eq!(body.count("engaged [tool]"), 1, "nod still runs: {:?}", body.noted());
+        gate.add_permits(1);
+        wait_for(|| answered().len() == 4).await;
+        wait_for(|| body.count("engaged []") == 1).await;
+    };
+    tokio::time::timeout(Duration::from_secs(10), satellite.run_until(talking)).await.unwrap().unwrap();
+
+    let mut results: Vec<Value> = answered().into_iter().map(|m| m["payload"].clone()).collect();
+    results.sort_by_key(|r| r["call_id"].as_str().unwrap().to_owned());
+    assert_eq!(results[0], json!({"call_id": "c-1", "output": "nodded 2 times"}));
+    assert_eq!(results[1], json!({"call_id": "c-2", "error": "the motors are off"}));
+    assert_eq!(results[2], json!({"call_id": "c-3", "error": "unknown tool"}));
+    assert!(results[3]["error"].as_str().unwrap().starts_with("invalid arguments"), "{}", results[3]);
+    assert_eq!(core.received_of("ack").len(), 4, "every call acknowledged");
+}
+
+#[tokio::test]
+async fn no_call_is_carried_out_when_the_household_did_not_allow_the_device_s_tools() {
+    let script = vec![call("c-1", "fail", json!({})), envelope("intent.identify", "i-2", json!({}))];
+    let (url, core) = FakeCore { script, withheld: vec![TOOLS], ..Default::default() }.serve().await;
+    let (_dir, tokens) = tokens();
+    tokens.save(&url, "robot-salon", "nst1_p0").unwrap();
+    let body = Outputs::default();
+    let [_, fail] = tools(Arc::new(Semaphore::new(0)));
+    let satellite = builder(&url, &tokens).body(body.clone()).tool(fail).build().unwrap();
+    let identified = async {
+        wait_for(|| body.count("identify") == 1).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    satellite.run_until(identified).await.unwrap();
+    assert!(core.received_of("observation.tool.result").is_empty());
+    assert_eq!(body.count("engaged"), 0);
+}
+
+#[test]
+fn tools_declared_without_a_tool_or_given_twice_are_refused() {
+    let (_dir, tokens) = tokens();
+    let device = Device::new("robot-salon", "reachy-mini", "salon").unwrap();
+    let by_hand = Satellite::builder("http://127.0.0.1:9", Manifest::new(device, [TOOLS]).unwrap(), tokens.clone());
+    assert!(matches!(by_hand.build(), Err(Error::NotProvided(c)) if c == TOOLS));
+    let [_, fail] = tools(Arc::new(Semaphore::new(0)));
+    let twice = builder("http://127.0.0.1:9", &tokens).tool(fail.clone()).tool(fail);
+    assert!(matches!(twice.build(), Err(Error::Protocol(_))));
+    let none = builder("http://127.0.0.1:9", &tokens).build().unwrap();
+    assert!(none.manifest().to_json().get("tools").is_none(), "no tools: no key");
+}
+
+#[tokio::test]
+async fn a_quick_action_is_acknowledged_by_the_body() {
+    let script = vec![envelope("intent.acknowledge", "i-1", json!({}))];
+    let (url, core) = FakeCore { script, ..Default::default() }.serve().await;
+    let (_dir, tokens) = tokens();
+    tokens.save(&url, "robot-salon", "nst1_p0").unwrap();
+    let body = Outputs::default();
+    let satellite = builder(&url, &tokens).body(body.clone()).build().unwrap();
+    satellite.run_until(wait_for(|| body.count("acknowledge") == 1)).await.unwrap();
+    wait_for(|| core.received_of("ack").len() == 1).await;
+}
+
+/// With a speaker, the chime of `intent.acknowledge`.
+#[cfg(feature = "voice")]
+mod chime {
+    use nestor_satellite::{AUDIO_PLAYBACK, RecordingSink};
+
+    use super::*;
+
+    async fn heard(withheld: Vec<&'static str>) -> usize {
+        let script = vec![envelope("intent.acknowledge", "i-1", json!({}))];
+        let (url, core) = FakeCore { script, withheld, ..Default::default() }.serve().await;
+        let (_dir, tokens) = tokens();
+        tokens.save(&url, "robot-salon", "nst1_p0").unwrap();
+        let speaker = RecordingSink::new();
+        let body = Outputs::default();
+        let satellite = builder(&url, &tokens).body(body.clone()).sink(speaker.clone()).build().unwrap();
+        let acknowledged = async {
+            wait_for(|| core.received_of("ack").len() == 1).await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        };
+        satellite.run_until(acknowledged).await.unwrap();
+        assert_eq!(body.count("acknowledge"), 1);
+        speaker.played().iter().filter(|sample| sample.unsigned_abs() > 1_000).count()
+    }
+
+    #[tokio::test]
+    async fn a_speaker_plays_a_short_chime_only_when_it_may_play() {
+        assert!(heard(vec![]).await > 0, "the chime is heard");
+        assert_eq!(heard(vec![AUDIO_PLAYBACK]).await, 0, "playback not allowed: silence");
+    }
+}

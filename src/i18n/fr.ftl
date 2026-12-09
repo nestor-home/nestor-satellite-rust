@@ -55,3 +55,5 @@ wake-word-degraded = Mot de réveil « { $word } », entendu par { $engine ->
         [keywords] repérage de mots-clés
        *[none] rien : réveil à la main seulement
     } ({ $error }).
+
+tool-failed = L'outil { $name } a échoué : { $error }

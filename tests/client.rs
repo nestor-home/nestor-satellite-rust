@@ -417,7 +417,7 @@ mod voice {
     use async_trait::async_trait;
     use nestor_satellite::{
         AUDIO_CAPTURE, AUDIO_PLAYBACK, AudioError, AudioSource, RecordingSink, SPEECH_ACTIVITY, SilenceSource,
-        ToneSource, VoiceActivity, Waking,
+        ToneSource, VoiceActivity,
     };
 
     use super::*;
@@ -617,7 +617,7 @@ mod voice {
             wait_for(|| speaker.played().len() > 48_000).await;
         };
         satellite.run_until(pressed).await.unwrap();
-        assert_eq!(button.waking(), Waking::Asleep);
+        assert!(button.engaged().is_empty(), "never woken");
         let said = speaker.played().len() as f64 / 48_000.0;
         assert!(said > 1.0, "\"I can't reach Nestor right now\": {said} s said");
     }
