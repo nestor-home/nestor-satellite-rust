@@ -168,7 +168,7 @@ mod calls {
         satellite.run_until(wait_for(|| core.media_offers().len() == 1)).await.unwrap();
         assert!(core.offers().is_empty(), "no voice offered (A1): {:?}", core.offers());
         let welcomed = core.hellos.lock().unwrap()[0]["payload"]["manifest"]["capabilities"].clone();
-        assert_eq!(welcomed, json!([{"name": AUDIO_CAPTURE}, {"name": AUDIO_PLAYBACK}]));
+        assert_eq!(welcomed, json!([{"name": AUDIO_CAPTURE}, {"name": AUDIO_PLAYBACK}, {"name": "device.tools"}]));
     }
 }
 

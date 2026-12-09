@@ -545,7 +545,9 @@ mod voice {
         tokens.save(&url, "enceinte-salon", "nst1_p0").unwrap();
         let satellite = builder(&url, &tokens).test_audio().build().unwrap();
         let declared = satellite.manifest().to_json()["capabilities"].clone();
-        assert_eq!(declared, json!([{"name": "device.identify"}, {"name": AUDIO_CAPTURE}, {"name": AUDIO_PLAYBACK}]));
+        let speaker =
+            ["device.identify", AUDIO_CAPTURE, AUDIO_PLAYBACK, "device.tools"].map(|name| json!({"name": name}));
+        assert_eq!(declared, json!(speaker), "device.tools for its built-in volume");
         satellite.run_until(wait_for(|| core.offers().len() >= 2)).await.unwrap();
         assert_eq!(core.offers()[..2], ["nst1_p0", "nst1_p0"], "the link's token; the 503 retried");
         assert_eq!(core.linked(), ["nst1_p0"], "a failed audio does not touch the link");
