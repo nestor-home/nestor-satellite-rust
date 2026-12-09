@@ -74,7 +74,8 @@ pub trait Body: Send + Sync + 'static {
 
     /// What occupies the device changed: `uses` is the whole set now (awake, in a call, watched, a
     /// picture taken, a tool running). Called only when it changes. A robot raises its head while it
-    /// is not empty and lowers it once it is.
+    /// is not empty and lowers it once it is. Called with no lock held: it may read
+    /// [`Observer::engaged`](crate::Observer::engaged).
     fn engaged(&self, _uses: &BTreeSet<Use>) {}
 
     /// A quick action the person asked for succeeded (`intent.acknowledge`): show it briefly (a nod,

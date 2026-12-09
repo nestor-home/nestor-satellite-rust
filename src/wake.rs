@@ -231,6 +231,9 @@ struct State {
     word: Option<Option<Box<dyn WakeWord>>>,
     /// What the word's delay keeps, in frames.
     lookback: usize,
+    /// How many times it fell asleep or woke: the body hears the last turn, whatever order two
+    /// threads tell it in.
+    turns: u64,
 }
 
 impl State {
@@ -250,6 +253,7 @@ impl State {
             return false;
         }
         self.waking = waking;
+        self.turns += 1;
         match waking {
             Waking::Asleep => self.forget(),
             Waking::Awake => self.pending.clear(),
@@ -260,7 +264,8 @@ impl State {
 
 /// A trigger, as it turned out.
 enum Trigger {
-    Woke,
+    /// Awake, at this turn.
+    Woke(u64),
     /// A call has the microphone.
     InCall,
     /// The microphone is not open (it failed: the log says so).
@@ -525,14 +530,14 @@ impl Gate {
         }
         state.set(Waking::Awake);
         state.pending.extend(backlog);
-        Trigger::Woke
+        Trigger::Woke(state.turns)
     }
 
     /// What a trigger leads to, once the state is let go.
     fn settle(&self, trigger: Trigger) -> bool {
         match trigger {
-            Trigger::Woke => {
-                self.changed(Waking::Awake);
+            Trigger::Woke(turn) => {
+                self.changed(Waking::Awake, turn);
                 return true;
             }
             Trigger::InCall => warn!("{}", self.language.say("wake-in-call", &[])),
@@ -576,17 +581,18 @@ impl Gate {
     /// it).
     fn turn(&self, mut state: MutexGuard<'_, State>, waking: Waking) -> bool {
         let turned = state.set(waking);
+        let turn = state.turns;
         drop(state);
         if turned {
-            self.changed(waking);
+            self.changed(waking, turn);
         }
         turned
     }
 
-    fn changed(&self, state: Waking) {
+    fn changed(&self, state: Waking, turn: u64) {
         self.arrived.notify_waiters();
         info!("{}", self.language.say("waking", &[("state", state.as_str().into())]));
-        self.outlet.changed(state);
+        self.outlet.changed(state, turn);
     }
 }
 
@@ -753,7 +759,7 @@ mod tests {
         fn unreachable(&self) {
             self.unreachable.fetch_add(1, Ordering::SeqCst);
         }
-        fn changed(&self, state: Waking) {
+        fn changed(&self, state: Waking, _turn: u64) {
             self.shown.lock().unwrap().push(state);
         }
     }
