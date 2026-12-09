@@ -347,18 +347,19 @@ async fn play(
     let started = Instant::now();
     let mut played: u64 = 0;
     for step in steps {
-        let pcm = match step {
-            Step::Pause(ms) => vec![0; (u64::from(rate) * u64::from(ms) / 1000) as usize],
+        let (pcm, whole) = match step {
+            Step::Pause(ms) => (vec![0; (u64::from(rate) * u64::from(ms) / 1000) as usize], false),
             Step::Clip(text) => match clip(index.clip(language, &text), &text, language, rate) {
-                Some(pcm) => pcm,
+                Some(pcm) => (pcm, false),
                 None => continue,
             },
+            // A sound is short: written at once, between two of the core's packets, never cut by one.
             Step::Sound(name) => match clip(index.sound(name), name, language, rate) {
-                Some(pcm) => pcm,
+                Some(pcm) => (pcm, true),
                 None => continue,
             },
         };
-        for piece in pcm.chunks(chunk) {
+        for piece in pcm.chunks(if whole { pcm.len().max(1) } else { chunk }) {
             let due = started + Duration::from_secs_f64(played as f64 / f64::from(rate));
             if due > Instant::now() + AHEAD {
                 tokio::time::sleep_until(due - AHEAD).await;

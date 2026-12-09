@@ -175,8 +175,11 @@ mod tests {
         let voice = 50 * 960;
         let chime = played.len() - voice;
         assert!(chime > 4_800, "the chime is heard whole: {chime} samples");
-        let first = played.iter().position(|sample| sample.unsigned_abs() > 1_000).unwrap();
+        let loud = |sample: &i16| sample.unsigned_abs() > 1_000;
+        let first = played.iter().position(loud).unwrap();
+        let last = played.iter().rposition(loud).unwrap();
         assert!(first < voice - 960 * 10, "while the core speaks, not after: sample {first} of {voice}");
+        assert!(last - first < chime, "the chime whole, no packet of the core inside it");
     }
 
     #[test]
