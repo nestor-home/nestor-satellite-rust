@@ -230,7 +230,9 @@ impl MediaSessions {
             state.live.insert(opening.session.clone(), stop);
         }
         inner.indicate();
-        let engaged = inner.engagement.hold(if opening.audio { Use::Call } else { Use::Live });
+        // A call when it carries audio, a person watching when it films: a video call is both.
+        let uses = [(opening.audio, Use::Call), (opening.video, Use::Live)];
+        let engaged: Vec<_> = uses.into_iter().filter(|(on, _)| *on).map(|(_, of)| inner.engagement.hold(of)).collect();
         // From the moment it was asked, by the device's own clock.
         let deadline = Instant::now() + Duration::from_secs(u64::from(opening.max_s));
         let inner = inner.clone();
@@ -475,6 +477,16 @@ mod tests {
         connected.sort();
         assert_eq!(connected, ["first", "watch"], "a second call is refused, watching meanwhile is not");
         assert_eq!(Seen::engaged(&link.seen).last(), Some(&vec![Use::Call, Use::Live]));
+    }
+
+    #[tokio::test]
+    async fn a_video_call_engages_the_device_in_a_call_and_a_live_view_until_it_ends() {
+        let link = link(true, true);
+        link.sessions.handle("i".into(), open("both", true, true, 60));
+        settle().await;
+        link.sessions.handle("i".into(), close("both"));
+        settle().await;
+        assert_eq!(Seen::engaged(&link.seen), [vec![Use::Call], vec![Use::Call, Use::Live], vec![Use::Live], vec![]]);
     }
 
     #[tokio::test(start_paused = true)]

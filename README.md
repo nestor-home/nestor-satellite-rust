@@ -133,7 +133,7 @@ Apache-2.0) is pure Rust. `WakeWordEngine`, `WakeWord` and `VoiceActivity` are t
 engine in.
 
 What occupies the device is told to the body as one set, each time it changes:
-`Body::engaged(&BTreeSet<Use>)`, with `Use::Voice` (awake), `Call`, `Live` (watched without a call),
+`Body::engaged(&BTreeSet<Use>)`, with `Use::Voice` (awake), `Call`, `Live` (filmed for a person; a video call is both),
 `Snapshot` (a picture being taken) and `Tool` (a tool running). A robot raises its head while the
 set is not empty and lowers it once it is; `observer.engaged()` reads it from anywhere.
 

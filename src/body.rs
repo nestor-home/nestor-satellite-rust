@@ -17,7 +17,7 @@ pub enum Use {
     Voice,
     /// A call a person opened through it.
     Call,
-    /// A person watches through its camera (a session without a call).
+    /// A person watches through its camera (a video call is both a call and live).
     Live,
     /// A still picture is being taken.
     Snapshot,
