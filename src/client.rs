@@ -38,7 +38,7 @@ use crate::pairing::{Display, Enroller, Handed, Pairing, Presenter, TokenStore, 
 use crate::protocol::{self, EnrollmentMethod, Manifest, PairingMethod, Waking};
 use crate::sessions::{MediaIndicator, MediaLink, MediaSessions, VoiceHold};
 use crate::text::TextDisplay;
-use crate::tools::{TOOL_TIMEOUT, Tool, Tools};
+use crate::tools::{self, TOOL_TIMEOUT, Tool, Tools};
 use crate::update::{GRACE, Restart, Updater, Updates};
 use crate::voice::{Audio, Fetch, Gate, RecordedVoice, VoiceSetup};
 #[cfg(feature = "voice")]
@@ -333,17 +333,17 @@ impl Satellite {
                                 Some(reply)
                             }
                             Outcome::ToolCall { reply, call } => {
+                                let language = self.presenter.language;
                                 if self.shared.allows(protocol::TOOLS) {
                                     let (tools, outbox) = (self.tools.clone(), outbox.clone());
-                                    let language = self.presenter.language;
-                                    let engaged = self.shared.engagement.hold(Use::Tool);
+                                    let engagement = self.shared.engagement.clone();
                                     tasks.spawn(async move {
-                                        let _engaged = engaged;
-                                        let _ = outbox.send(tools.call(call, TOOL_TIMEOUT, language).await.to_string());
+                                        let answer = |result: Value| drop(outbox.send(result.to_string()));
+                                        tools.call(call, TOOL_TIMEOUT, language, &engagement, answer).await;
                                         Ok(())
                                     });
                                 } else {
-                                    debug!("intent.tool.call without device.tools allowed: ignored");
+                                    let _ = outbox.send(tools::not_allowed(&call, language).to_string());
                                 }
                                 Some(reply)
                             }
@@ -888,7 +888,8 @@ fn from_env() -> Result<Option<Enrollment>> {
 }
 
 /// The driver's body, with identify requests said in the log too (a person looks for the device),
-/// and a quick action acknowledged with a chime when the device has a speaker allowed.
+/// and a quick action acknowledged with a chime when the device has a speaker allowed, unless a call
+/// is open or its recorded voice speaks.
 struct Announced {
     body: Arc<dyn Body>,
     language: Language,
@@ -923,9 +924,12 @@ impl Body for Announced {
         self.body.connected(up);
     }
 
+    /// The chime is skipped during a call: it would play into the person's ear.
     fn acknowledge(&self) {
         self.body.acknowledge();
-        if let Some(chime) = self.chime.as_ref().filter(|_| self.shared.allows(protocol::AUDIO_PLAYBACK)) {
+        let quiet =
+            || !self.shared.allows(protocol::AUDIO_PLAYBACK) || self.shared.engagement.uses().contains(&Use::Call);
+        if let Some(chime) = self.chime.as_ref().filter(|_| !quiet()) {
             chime.acknowledge();
         }
     }
@@ -947,8 +951,8 @@ pub(crate) trait Outlet: Send + Sync + 'static {
     fn offer(&self, capability: &'static str, message: Value) -> bool;
     /// Woken with nobody to wake for: say so (returns at once).
     fn unreachable(&self);
-    /// The microphone fell asleep or woke: returns at once.
-    fn changed(&self, state: Waking);
+    /// The microphone fell asleep or woke, its `turn`-th change: returns at once.
+    fn changed(&self, state: Waking, turn: u64);
 }
 
 /// What the microphone's waking tells the link, the body and the people around.
@@ -978,8 +982,8 @@ impl Outlet for Wiring {
         }
     }
 
-    fn changed(&self, state: Waking) {
-        self.shared.engagement.set(Use::Voice, state == Waking::Awake);
+    fn changed(&self, state: Waking, turn: u64) {
+        self.shared.engagement.voice(state == Waking::Awake, turn);
     }
 }
 

@@ -7,18 +7,23 @@
 //! 8,000 characters), or what went wrong as `error` (cut to 500): arguments its schema refuses (the
 //! handler is not called), its error, an unknown tool, or no answer within [`TOOL_TIMEOUT`].
 
+use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display};
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use tracing::warn;
 
+use crate::body::Use;
+use crate::engaged::Engagement;
 use crate::i18n::Language;
 use crate::protocol::ProtocolError;
 use crate::wire::{self, ToolCall};
@@ -189,27 +194,60 @@ impl Tools {
         self.by_name.values().map(|tool| tool.spec.clone()).collect()
     }
 
-    /// Carry out `call`: its `observation.tool.result`, within [`TOOL_TIMEOUT`] (and `timeout` in
-    /// tests).
-    pub(crate) async fn call(&self, call: ToolCall, timeout: Duration, language: Language) -> Value {
-        let answer = match self.by_name.get(&call.name) {
-            None => Err(format!("this device has no tool {}", call.name)),
-            Some(tool) => match tool.arguments.validate(&Value::Object(call.arguments.clone())) {
-                Err(refused) => Err(format!("invalid arguments: {refused}")),
-                Ok(()) => match tokio::time::timeout(timeout, (tool.handler)(call.arguments)).await {
-                    Ok(answer) => answer,
-                    Err(_) => Err(format!("did not finish within {} s", timeout.as_secs_f64())),
-                },
-            },
+    /// Carry out `call`, and give `answer` its `observation.tool.result` once: as the handler ends,
+    /// or at `timeout` ([`TOOL_TIMEOUT`]) when it has not. The device is engaged in [`Use::Tool`]
+    /// while the handler runs, until it really ends (past the timeout too); returns then.
+    pub(crate) async fn call(
+        &self,
+        call: ToolCall,
+        timeout: Duration,
+        language: Language,
+        engagement: &Arc<Engagement>,
+        answer: impl FnOnce(Value),
+    ) {
+        let ToolCall { call_id, name, arguments } = call;
+        let reply = |result: Result<String, String>| answer(result_of(&call_id, &name, result, language));
+        let tool = match self.by_name.get(&name) {
+            None => return reply(Err(format!("this device has no tool {name}"))),
+            Some(tool) => tool,
         };
-        if let Err(error) = &answer {
-            warn!(
-                "{}",
-                language.say("tool-failed", &[("name", call.name.as_str().into()), ("error", error.as_str().into())])
-            );
+        if let Err(refused) = tool.arguments.validate(&Value::Object(arguments.clone())) {
+            return reply(Err(format!("invalid arguments: {refused}")));
         }
-        wire::tool_result(&call.call_id, answer.as_deref().map_err(String::as_str))
+        let _engaged = engagement.hold(Use::Tool);
+        let handler = tool.handler.clone();
+        let mut run = std::pin::pin!(AssertUnwindSafe(async move { handler(arguments).await }).catch_unwind());
+        match tokio::time::timeout(timeout, &mut run).await {
+            Ok(Ok(result)) => reply(result),
+            Ok(Err(panic)) => reply(Err(panicked(panic.as_ref()))),
+            Err(_) => {
+                reply(Err(format!("did not finish within {} s", timeout.as_secs_f64())));
+                let _ = run.await;
+            }
+        }
     }
+}
+
+/// The answer to a call that cannot run: `device.tools` is not allowed.
+pub(crate) fn not_allowed(call: &ToolCall, language: Language) -> Value {
+    result_of(&call.call_id, &call.name, Err("this device's tools are not allowed".into()), language)
+}
+
+/// The `observation.tool.result` of `call_id`, what went wrong logged.
+fn result_of(call_id: &str, name: &str, result: Result<String, String>, language: Language) -> Value {
+    if let Err(error) = &result {
+        warn!("{}", language.say("tool-failed", &[("name", name.into()), ("error", error.as_str().into())]));
+    }
+    wire::tool_result(call_id, result.as_deref().map_err(String::as_str))
+}
+
+/// What a handler that panicked said, else that it failed.
+fn panicked(panic: &(dyn Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|said| (*said).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "the tool failed".into())
 }
 
 #[cfg(test)]
@@ -236,6 +274,10 @@ mod tests {
         assert!(Tool::new("nod", "Nod.", json!([]), Risk::Read, handler).is_err(), "parameters are an object");
         assert!(Tool::new("nod", "Nod.", json!({}), Risk::Read, handler).is_err(), "of type object");
         assert!(Tool::new("nod", "Nod.", json!({"type": "nothing"}), Risk::Read, handler).is_err(), "a valid schema");
+        let pointing = json!({"type": "object", "properties": {"a": {"$ref": "#/nowhere"}}});
+        assert!(Tool::new("nod", "Nod.", pointing, Risk::Read, handler).is_err(), "a reference that resolves");
+        let pattern = json!({"type": "object", "properties": {"a": {"type": "string", "pattern": "("}}});
+        assert!(Tool::new("nod", "Nod.", pattern, Risk::Read, handler).is_err(), "a pattern that compiles");
         let many: Vec<Tool> = (0..=MAX_TOOLS).map(|i| tool(&format!("t{i}")).unwrap()).collect();
         assert!(Tools::new(many).is_err());
         assert!(Tools::new(vec![tool("nod").unwrap(), tool("nod").unwrap()]).is_err());
@@ -246,7 +288,17 @@ mod tests {
         ToolCall { call_id: "c-1".into(), name: name.into(), arguments }
     }
 
-    #[tokio::test]
+    /// What `tools` answers to `call`, once it really ended.
+    async fn answer(tools: &Tools, call: ToolCall, timeout: Duration) -> Value {
+        let mut answers = Vec::new();
+        tools
+            .call(call, timeout, Language::En, &Arc::default(), |answer| answers.push(answer["payload"].clone()))
+            .await;
+        assert_eq!(answers.len(), 1, "{answers:?}");
+        answers.remove(0)
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn each_call_is_answered_once_with_its_output_or_what_went_wrong() {
         let parameters = json!({"type": "object", "properties": {"text": {"type": "string"}}});
         let echo = Tool::new("echo", "Say it back.", parameters, Risk::Read, |arguments| async move {
@@ -256,29 +308,83 @@ mod tests {
             }
         })
         .unwrap();
-        let stuck = Tool::new("stuck", "Never ends.", json!({"type": "object"}), Risk::Read, |_| async {
-            std::future::pending::<Result<String, String>>().await
+        let slow = Tool::new("slow", "Takes a second.", json!({"type": "object"}), Risk::Read, |_| async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Ok::<_, String>("done".into())
         })
         .unwrap();
-        let tools = Tools::new(vec![echo, stuck]).unwrap();
-        let payload = |result: Value| result["payload"].clone();
+        let broken = Tool::new("broken", "Panics.", json!({"type": "object"}), Risk::Read, |_| async {
+            if true {
+                panic!("the arm is jammed");
+            }
+            Ok::<_, String>(String::new())
+        })
+        .unwrap();
+        let mute = Tool::new("mute", "Panics, saying nothing.", json!({"type": "object"}), Risk::Read, |_| {
+            std::panic::panic_any(3);
+            #[allow(unreachable_code)]
+            async {
+                Ok::<_, String>(String::new())
+            }
+        })
+        .unwrap();
+        let tools = Tools::new(vec![echo, slow, broken, mute]).unwrap();
         let timeout = Duration::from_millis(50);
         assert_eq!(
-            payload(tools.call(call("echo", json!({"text": "é".repeat(4_001)})), timeout, Language::En).await),
+            answer(&tools, call("echo", json!({"text": "é".repeat(4_001)})), timeout).await,
             json!({"call_id": "c-1", "output": "é".repeat(8_000)}),
             "the output cut to 8,000 characters"
         );
         assert_eq!(
-            payload(tools.call(call("echo", json!({})), timeout, Language::En).await),
+            answer(&tools, call("echo", json!({})), timeout).await,
             json!({"call_id": "c-1", "error": "no text in {}"})
         );
-        let refused = payload(tools.call(call("echo", json!({"text": 3})), timeout, Language::En).await);
+        let refused = answer(&tools, call("echo", json!({"text": 3})), timeout).await;
         assert!(refused["error"].as_str().is_some_and(|e| e.starts_with("invalid arguments")), "{refused}");
         assert_eq!(
-            payload(tools.call(call("dance", json!({})), timeout, Language::En).await),
+            answer(&tools, call("dance", json!({})), timeout).await,
             json!({"call_id": "c-1", "error": "this device has no tool dance"})
         );
-        let late = payload(tools.call(call("stuck", json!({})), timeout, Language::En).await);
-        assert_eq!(late["error"], "did not finish within 0.05 s");
+        assert_eq!(answer(&tools, call("slow", json!({})), timeout).await["error"], "did not finish within 0.05 s");
+        assert_eq!(answer(&tools, call("broken", json!({})), timeout).await["error"], "the arm is jammed");
+        assert_eq!(answer(&tools, call("mute", json!({})), timeout).await["error"], "the tool failed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tool_past_its_time_is_answered_then_keeps_the_device_engaged_until_it_ends() {
+        let slow = Tool::new("slow", "Takes a second.", json!({"type": "object"}), Risk::Read, |_| async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            Ok::<_, String>("done".into())
+        })
+        .unwrap();
+        let tools = Tools::new(vec![slow]).unwrap();
+        let engagement = Arc::new(Engagement::default());
+        let answers = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let running = tokio::spawn({
+            let (engagement, answers) = (engagement.clone(), answers.clone());
+            async move {
+                let answered = |answer: Value| answers.lock().unwrap().push(answer["payload"]["error"].clone());
+                tools
+                    .call(call("slow", json!({})), Duration::from_millis(50), Language::En, &engagement, answered)
+                    .await;
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(*answers.lock().unwrap(), [json!("did not finish within 0.05 s")]);
+        assert_eq!(engagement.uses(), [Use::Tool].into(), "still running");
+        running.await.unwrap();
+        assert!(engagement.uses().is_empty());
+        assert_eq!(answers.lock().unwrap().len(), 1, "answered once");
+    }
+
+    #[tokio::test]
+    async fn only_a_tool_that_runs_engages_the_device() {
+        let tools = Tools::new(vec![tool("nod").unwrap()]).unwrap();
+        let body = Arc::new(crate::engaged::tests::Noted::default());
+        let engagement = Arc::new(Engagement::new(body.clone()));
+        for (name, arguments) in [("dance", json!({})), ("nod", json!({}))] {
+            tools.call(call(name, arguments), TOOL_TIMEOUT, Language::En, &engagement, drop).await;
+        }
+        assert_eq!(body.sets(), [vec![Use::Tool], vec![]], "the unknown tool never engaged it");
     }
 }

@@ -83,7 +83,7 @@ async fn each_call_is_answered_once_and_the_device_is_engaged_while_a_tool_runs(
 }
 
 #[tokio::test]
-async fn no_call_is_carried_out_when_the_household_did_not_allow_the_device_s_tools() {
+async fn a_call_is_answered_with_an_error_and_not_carried_out_when_the_household_did_not_allow_the_device_s_tools() {
     let script = vec![call("c-1", "fail", json!({})), envelope("intent.identify", "i-2", json!({}))];
     let (url, core) = FakeCore { script, withheld: vec![TOOLS], ..Default::default() }.serve().await;
     let (_dir, tokens) = tokens();
@@ -96,8 +96,10 @@ async fn no_call_is_carried_out_when_the_household_did_not_allow_the_device_s_to
         tokio::time::sleep(Duration::from_millis(100)).await;
     };
     satellite.run_until(identified).await.unwrap();
-    assert!(core.received_of("observation.tool.result").is_empty());
-    assert_eq!(body.count("engaged"), 0);
+    let answered: Vec<Value> =
+        core.received_of("observation.tool.result").iter().map(|m| m["payload"].clone()).collect();
+    assert_eq!(answered, [json!({"call_id": "c-1", "error": "this device's tools are not allowed"})]);
+    assert_eq!(body.count("engaged"), 0, "not carried out");
 }
 
 #[test]
@@ -128,7 +130,7 @@ async fn a_quick_action_is_acknowledged_by_the_body() {
 /// With a speaker, the chime of `intent.acknowledge`.
 #[cfg(feature = "voice")]
 mod chime {
-    use nestor_satellite::{AUDIO_PLAYBACK, RecordingSink};
+    use nestor_satellite::{AUDIO_PLAYBACK, RecordingSink, SilenceSource};
 
     use super::*;
 
@@ -153,5 +155,35 @@ mod chime {
     async fn a_speaker_plays_a_short_chime_only_when_it_may_play() {
         assert!(heard(vec![]).await > 0, "the chime is heard");
         assert_eq!(heard(vec![AUDIO_PLAYBACK]).await, 0, "playback not allowed: silence");
+    }
+
+    #[tokio::test]
+    async fn no_chime_during_a_call() {
+        let core = FakeCore { media_hold: Duration::from_secs(30), ..Default::default() };
+        let (url, core) = core.serve().await;
+        let (_dir, tokens) = tokens();
+        tokens.save(&url, "robot-salon", "nst1_p0").unwrap();
+        let speaker = RecordingSink::new();
+        let body = Outputs::default();
+        let satellite = builder(&url, &tokens)
+            .body(body.clone())
+            .source(SilenceSource::new())
+            .sink(speaker.clone())
+            .build()
+            .unwrap();
+        let calling = async {
+            wait_for(|| !core.offers().is_empty()).await;
+            core.send(envelope(
+                "intent.media.open",
+                "open-1",
+                json!({"session": "call", "video": false, "audio": true, "max_s": 60}),
+            ));
+            wait_for(|| core.media_offers().len() == 1).await;
+            core.send(envelope("intent.acknowledge", "i-1", json!({})));
+            wait_for(|| body.count("acknowledge") == 1).await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        };
+        tokio::time::timeout(Duration::from_secs(10), satellite.run_until(calling)).await.unwrap().unwrap();
+        assert!(speaker.played().iter().all(|sample| sample.unsigned_abs() <= 1_000), "the call is not chimed over");
     }
 }
