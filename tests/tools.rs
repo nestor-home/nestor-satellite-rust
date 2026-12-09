@@ -77,7 +77,7 @@ async fn each_call_is_answered_once_and_the_device_is_engaged_while_a_tool_runs(
     results.sort_by_key(|r| r["call_id"].as_str().unwrap().to_owned());
     assert_eq!(results[0], json!({"call_id": "c-1", "output": "nodded 2 times"}));
     assert_eq!(results[1], json!({"call_id": "c-2", "error": "the motors are off"}));
-    assert_eq!(results[2], json!({"call_id": "c-3", "error": "unknown tool"}));
+    assert_eq!(results[2], json!({"call_id": "c-3", "error": "this device has no tool dance"}));
     assert!(results[3]["error"].as_str().unwrap().starts_with("invalid arguments"), "{}", results[3]);
     assert_eq!(core.received_of("ack").len(), 4, "every call acknowledged");
 }

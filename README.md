@@ -165,7 +165,7 @@ let satellite = Satellite::builder(core, manifest, tokens).tool(nod).build()?;
 ```
 
 The SDK answers each call once: the handler's text (cut to 8,000 characters), or its error as text
-(cut to 500). Arguments the schema refuses never reach the handler; an unknown tool, refused
+(cut to 500). Arguments the schema refuses never reach the handler; a tool the device does not have ("this device has no tool <name>"), refused
 arguments or a handler still running after 9 s (Nestor waits 10) answer with an error.
 
 A camera (`--features video`) is filmed only in a session a person opens in Nestor, and a

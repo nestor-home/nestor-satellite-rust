@@ -193,7 +193,7 @@ impl Tools {
     /// tests).
     pub(crate) async fn call(&self, call: ToolCall, timeout: Duration, language: Language) -> Value {
         let answer = match self.by_name.get(&call.name) {
-            None => Err("unknown tool".to_owned()),
+            None => Err(format!("this device has no tool {}", call.name)),
             Some(tool) => match tool.arguments.validate(&Value::Object(call.arguments.clone())) {
                 Err(refused) => Err(format!("invalid arguments: {refused}")),
                 Ok(()) => match tokio::time::timeout(timeout, (tool.handler)(call.arguments)).await {
@@ -276,7 +276,7 @@ mod tests {
         assert!(refused["error"].as_str().is_some_and(|e| e.starts_with("invalid arguments")), "{refused}");
         assert_eq!(
             payload(tools.call(call("dance", json!({})), timeout, Language::En).await),
-            json!({"call_id": "c-1", "error": "unknown tool"})
+            json!({"call_id": "c-1", "error": "this device has no tool dance"})
         );
         let late = payload(tools.call(call("stuck", json!({})), timeout, Language::En).await);
         assert_eq!(late["error"], "did not finish within 0.05 s");
