@@ -166,9 +166,11 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    of type object, checked against the meta-schema when the tool is made. `Use::Tool` is held only
    while the handler runs, past the 9 s too, until it really ends. Names, limits and texts are the
    same in every Nestor SDK.
-18. **`intent.acknowledge`** calls `Body::acknowledge` and, with a speaker allowed `audio.playback`,
-   plays the bundled chime, never over anything: skipped while the recorded voice speaks or a call
-   is open, otherwise between two packets of the core's voice (`media::play` takes the sink one
+18. **`intent.acknowledge`** (`device.acknowledge`, declared by the SDK with a speaker or
+   `expression.emotion`, refused by hand otherwise) calls `Body::acknowledge` and, with a speaker
+   allowed `audio.playback`, plays the bundled chime, never over anything: skipped while the
+   recorded voice speaks or a call is open, otherwise written whole between two packets of the
+   core's voice (`media::play` takes the sink one
    packet at a time; one writer at a time, no lock held for a whole track); it is acknowledged like every intent. `intent.sleep` takes any reason
    (`ended`, `no_speech`, or one a newer core adds) and does the same for each.
 

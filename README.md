@@ -23,7 +23,7 @@ Nestor server.
 Capabilities follow what the satellite is given: a text display declares `text.display`,
 `text_input()` declares `text.input`, a microphone `audio.capture`, a speaker `audio.playback`, a
 voice activity detector `audio.speech_activity`, a camera `video.capture`, a media indicator
-`media.indicator`, tools `device.tools`.
+`media.indicator`, tools `device.tools`, and a speaker or `expression.emotion` `device.acknowledge`.
 
 A screen with a keyboard, no WebRTC:
 
@@ -139,9 +139,10 @@ set is not empty and lowers it once it is; `observer.engaged()` reads it from an
 
 When a quick action a person asked for succeeds, Nestor does not say it: it sends
 `intent.acknowledge`. The SDK calls `Body::acknowledge()` (a nod, a blink) and, with a speaker the
-household allowed, plays a short bundled chime. The chime never cuts anything: it is skipped while
-the device's recorded voice speaks or a call is open, and otherwise fits between two packets of
-Nestor's voice.
+household allowed, plays a short bundled chime. The satellite declares `device.acknowledge` when it
+can show it (a speaker, or `expression.emotion`); Nestor sends the intent only then, and speaks
+otherwise. The chime never cuts anything: it is skipped while the device's recorded voice speaks or
+a call is open, and otherwise is played whole between two packets of Nestor's voice.
 
 A device can offer tools of its own to the assistant, in the conversations that go through it (at
 most 20). Each has a name, what it does (in English, for the model), the JSON Schema of its
