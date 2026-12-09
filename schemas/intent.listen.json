@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nestorhome.dev/schemas/satellite/1/intent.listen.json",
-  "title": "Wake to hear the answer to what the core just said, and confirm it with `observation.wake {by: listen}`.",
+  "title": "Wake to hear the answer to what the core just said, and confirm it with `observation.wake {by: listen}`. Only when the core's voice ended playing in the last 3 s; otherwise acknowledged and ignored (W5).",
   "x-protocol": "nestor.satellite/1",
   "x-direction": "to_satellite",
   "type": "object",

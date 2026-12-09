@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nestorhome.dev/schemas/satellite/1/intent.tool.call.json",
-  "title": "Run one of the device's tools with the arguments the model gave, then answer with observation.tool.result.",
+  "title": "The model calls one of the device's tools, `name` as the manifest declares it (needs `device.tools`).",
   "x-protocol": "nestor.satellite/1",
   "x-direction": "to_satellite",
   "type": "object",
@@ -28,6 +28,8 @@
         },
         "name": {
           "type": "string",
+          "minLength": 1,
+          "maxLength": 48,
           "pattern": "^[a-z][a-z0-9_]{0,47}$"
         },
         "arguments": {

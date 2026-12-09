@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nestorhome.dev/schemas/satellite/1/observation.wake_word.json",
-  "title": "What listens for the household's wake word once it is applied, and why its model could not be used.",
+  "title": "How the device listens for the household's word, once it applied a `welcome.wake` or an `intent.wake_word` (W7): with the model, as keywords, or not at all (`none`: it wakes by a person's action only); `error` says why the model could not be used (fetched, verified or loaded).",
   "x-protocol": "nestor.satellite/1",
   "x-direction": "to_core",
   "type": "object",

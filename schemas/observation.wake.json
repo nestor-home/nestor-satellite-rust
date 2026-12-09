@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nestorhome.dev/schemas/satellite/1/observation.wake.json",
-  "title": "The device woke: its microphone goes to the core from the end of its word, at once, until `intent.sleep`",
+  "title": "The device woke: its microphone goes to the core from the end of its word, at once, until `intent.sleep` (W2-W4). `word` and its `score` with `by: word` only; `by: listen` confirms it took `intent.listen` (W5).",
   "x-protocol": "nestor.satellite/1",
   "x-direction": "to_core",
   "type": "object",
