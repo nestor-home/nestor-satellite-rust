@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.11.0](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.10.0...v0.11.0) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* connect through the ICE servers the core gives ([#90](https://github.com/nestor-home/nestor-satellite-rust/issues/90))
+
+### Features
+
+* connect through the ICE servers the core gives ([#90](https://github.com/nestor-home/nestor-satellite-rust/issues/90)) ([6d4948e](https://github.com/nestor-home/nestor-satellite-rust/commit/6d4948e9ff3e9d59ed55f75fac526682e35c9f2f))
+
 ## [0.10.0](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.9.0...v0.10.0) (2026-12-09)
 
 
