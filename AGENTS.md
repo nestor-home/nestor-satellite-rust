@@ -61,7 +61,8 @@ src/
 ├── session.rs    the WebRTC connection of one session: VP8 video, a call both ways (feature `voice`)
 ├── camera.rs     Camera trait, Frame, TestPattern, V4l2Camera on Linux (feature `video`)
 ├── video.rs      CameraFeed (on only while used), VP8 and JPEG encoding (feature `video`)
-├── voice.rs      WebRTC audio offered once welcomed, offered again while the link is up (feature `voice`)
+├── voice.rs      WebRTC audio offered once welcomed, offered again while the link is up; Ice: the STUN and
+│                 TURN servers the core last gave (R1) (feature `voice`)
 ├── voiceless.rs  `voice` without the feature: nothing to open, no device code said (keeps `cfg` out of the
 │                 link and pairing)
 ├── audio.rs      AudioSource / AudioSink traits, SilenceSource / RecordingSink doubles, the one Reframer
@@ -83,7 +84,7 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    is only used by the conformance test, as the published `nestor-home` package (`.nestor-version`).
 2. **Refreshing the schemas.** `schemas/` is a copy of the schemas of the `nestor-home` release in
    `.nestor-version`. The standard itself is https://nestorhome.dev/docs/satellites/protocol/ (rules N1,
-   P1-P8, I1-I3, L1-L5, T1-T4, U1-U3, A1-A4, M1-M7, W1-W7). To refresh:
+   R1, P1-P8, I1-I3, L1-L5, T1-T4, U1-U3, A1-A4, M1-M7, W1-W7). To refresh:
    `uvx --from nestor-home=="$(cat .nestor-version)" nestor satellites schemas --out schemas/`, then adapt
    `protocol.rs`/`wire.rs` until `cargo test` passes. Every message the SDK sends is validated
    against these schemas, and the decoder must refuse what they refuse.
@@ -179,6 +180,16 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    core's voice (`media::play` takes the sink one
    packet at a time; one writer at a time, no lock held for a whole track); it is acknowledged like every intent. `intent.sleep` takes any reason
    (`ended`, `no_speech`, or one a newer core adds) and does the same for each.
+
+19. **Only the core names ICE servers** (R1, `voice.rs`): every new peer connection, the voice's and
+   each session's, uses exactly the servers of `welcome.ice`, then of each `intent.ice`, with their
+   `username` and `credential`; a session already open keeps its own. The voice's connection is made
+   again through newer servers once nothing occupies the device (`Engagement::at_rest`: asleep, no
+   call, view, picture or tool), at once when it rests already, never during a conversation. There is
+   no ICE option in the builder nor the CLI. webrtc-rs reaches STUN and TURN over plain UDP only:
+   `stuns:`, `turns:`, `?transport=tcp`, and any URL its own parser refuses (or a TURN URL without
+   credentials) are skipped, so one bad entry never fails a connection; each is said once
+   (`ice-skipped`) the first time the core gives it. Credentials are never logged (`IceServer`'s `Debug` hides them).
 
 ## Conformance
 

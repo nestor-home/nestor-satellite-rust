@@ -354,6 +354,10 @@ impl Satellite {
                                 }
                                 Some(reply)
                             }
+                            Outcome::Ice { reply, servers } => {
+                                session.audio.ice.set(servers, self.presenter.language);
+                                Some(reply)
+                            }
                             Outcome::WakeWord { reply, setting } => {
                                 self.listen_for(session, token, setting);
                                 Some(reply)
@@ -374,6 +378,7 @@ impl Satellite {
                             }
                             Outcome::Welcomed(welcome) => {
                                 info!(room = %welcome.room, capabilities = ?welcome.capabilities, "welcomed by the core");
+                                session.audio.ice.set(welcome.ice.clone(), self.presenter.language);
                                 if !welcomed {
                                     welcomed = true;
                                     self.shared.connections.fetch_add(1, Ordering::SeqCst);
@@ -541,6 +546,7 @@ impl Satellite {
             token: token.to_owned(),
             device_id: self.manifest.device().id().to_owned(),
             body: self.body.clone(),
+            engagement: self.shared.engagement.clone(),
             backoff: self.backoff.clone(),
         };
         let audio = granted(protocol::AUDIO_CAPTURE) || granted(protocol::AUDIO_PLAYBACK);
@@ -704,13 +710,6 @@ impl SatelliteBuilder {
     /// the satellite declares `media.indicator`.
     pub fn media_indicator(mut self, indicator: impl MediaIndicator) -> Self {
         self.satellite.indicator = Some(Arc::new(indicator));
-        self
-    }
-
-    /// STUN/TURN servers (`stun:stun.l.google.com:19302`), only needed beyond the local network.
-    #[cfg(feature = "voice")]
-    pub fn ice_servers(mut self, urls: Vec<String>) -> Self {
-        self.satellite.voice.ice_servers = urls;
         self
     }
 
@@ -1189,6 +1188,7 @@ mod tests {
             capabilities: BTreeSet::from([IDENTIFY.to_owned()]),
             voice: true,
             wake: None,
+            ice: Vec::new(),
         });
         assert!(matches!(
             observer.person_detected(1, 0.9),

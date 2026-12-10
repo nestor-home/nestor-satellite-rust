@@ -3,8 +3,8 @@
 //! The satellite sends `hello` first, then `ack`s, observations (`observation.wake`,
 //! `observation.wake.cancelled`, `observation.wake_word` and `observation.tool.result` included),
 //! typed text, `update.status` and `media.snapshot`; the core sends `welcome` and `intent.*`
-//! (`intent.media.*`, `intent.listen`, `intent.sleep`, `intent.wake_word`, `intent.tool.call` and
-//! `intent.acknowledge` included).
+//! (`intent.media.*`, `intent.listen`, `intent.sleep`, `intent.wake_word`, `intent.tool.call`,
+//! `intent.acknowledge` and `intent.ice` included).
 //! Decoding is as strict as the server's: exactly the four envelope keys,
 //! an id of 1 to 64 characters, an ISO 8601 time, and a payload without unknown fields. A message
 //! *type* this SDK does not know is not an error, though ([`Message::Unknown`]): a newer core does
@@ -72,6 +72,8 @@ pub const INTENT_WAKE_WORD: &str = "intent.wake_word";
 pub const INTENT_TOOL_CALL: &str = "intent.tool.call";
 /// `intent.acknowledge`: a quick action succeeded; show it briefly, say nothing.
 pub const INTENT_ACKNOWLEDGE: &str = "intent.acknowledge";
+/// `intent.ice`: the STUN and TURN servers to connect with from now on (R1).
+pub const INTENT_ICE: &str = "intent.ice";
 
 /// At most this many characters typed in one `input.text`.
 pub const MAX_INPUT_TEXT: usize = 4_000;
@@ -97,6 +99,12 @@ pub const MAX_TOOL_OUTPUT: usize = 8_000;
 pub const MAX_TOOL_ERROR: usize = 500;
 /// At most this many characters of base64 in a `media.snapshot`: about 3 MB of JPEG.
 pub const MAX_SNAPSHOT: usize = 4_000_000;
+/// At most this many ICE servers in `welcome.ice` or `intent.ice`.
+pub const MAX_ICE_SERVERS: usize = 4;
+/// At most this many URLs for one ICE server.
+pub const MAX_ICE_URLS: usize = 8;
+/// At most this many characters in an ICE server's URL, `username` or `credential`.
+pub const MAX_ICE_TEXT: usize = 512;
 
 const MAX_ID: usize = 64;
 const MAX_VERSION: usize = 64;
@@ -265,6 +273,70 @@ pub struct Welcome {
     /// allowed.
     #[serde(default, deserialize_with = "present")]
     pub wake: Option<WakeSetting>,
+    /// The STUN and TURN servers every WebRTC connection of the link uses until `intent.ice` gives
+    /// others (R1); none (absent) on a core reached directly.
+    #[serde(default)]
+    pub ice: Vec<IceServer>,
+}
+
+/// A STUN or TURN server the core gives (`welcome.ice`, `intent.ice`), named as the W3C's
+/// `RTCIceServer`. Its credentials, short-lived, are never logged.
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IceServer {
+    /// 1 to 8 `stun:`, `stuns:`, `turn:` or `turns:` URLs.
+    pub urls: Vec<String>,
+    /// The username, given with `credential` when `urls` holds a `turn:` or `turns:` URL, absent
+    /// otherwise.
+    #[serde(default, deserialize_with = "present")]
+    pub username: Option<String>,
+    /// The TURN password, given with `username`.
+    #[serde(default, deserialize_with = "present")]
+    pub credential: Option<String>,
+}
+
+impl std::fmt::Debug for IceServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IceServer")
+            .field("urls", &self.urls)
+            .field("username", &self.username)
+            .field("credential", &self.credential.as_ref().map(|_| "…"))
+            .finish()
+    }
+}
+
+/// Refused as the schemas refuse them.
+fn checked_ice(servers: &[IceServer], message_type: &str) -> Result<(), ProtocolError> {
+    let refused = |what: String| Err(ProtocolError::new(format!("{message_type}: {what}")));
+    if servers.len() > MAX_ICE_SERVERS {
+        return refused(format!("at most {MAX_ICE_SERVERS} servers"));
+    }
+    for server in servers {
+        if !(1..=MAX_ICE_URLS).contains(&server.urls.len()) {
+            return refused(format!("a server has 1 to {MAX_ICE_URLS} URLs"));
+        }
+        if let Some(url) = server.urls.iter().find(|url| !ice_url(url)) {
+            return refused(format!(
+                "{url:?} is not a stun:, stuns:, turn: or turns: URL of 6 to {MAX_ICE_TEXT} characters"
+            ));
+        }
+        let turn = server.urls.iter().any(|url| url.starts_with("turn"));
+        if server.username.is_some() != turn || server.credential.is_some() != turn {
+            return refused("a TURN server has a username and a credential, a STUN server neither".into());
+        }
+        let sized = |text: &String| (1..=MAX_ICE_TEXT).contains(&text.chars().count());
+        if !server.username.iter().chain(&server.credential).all(sized) {
+            return refused(format!("username and credential have 1 to {MAX_ICE_TEXT} characters"));
+        }
+    }
+    Ok(())
+}
+
+/// `^(stun|stuns|turn|turns):\S+$`, 6 to 512 characters.
+fn ice_url(url: &str) -> bool {
+    let address = ["stun:", "stuns:", "turn:", "turns:"].iter().find_map(|scheme| url.strip_prefix(scheme));
+    address.is_some_and(|address| !address.is_empty() && !address.contains(char::is_whitespace))
+        && (6..=MAX_ICE_TEXT).contains(&url.chars().count())
 }
 
 /// A field that may be missing, never `null`.
@@ -398,6 +470,10 @@ pub enum Intent {
     ToolCall(ToolCall),
     /// A quick action succeeded: show it briefly (a nod, a chime), say nothing.
     Acknowledge,
+    /// The STUN and TURN servers every new WebRTC connection uses from now on (R1), replacing
+    /// those of `welcome` or the previous `intent.ice`; the voice reconnects through them once
+    /// nothing occupies the device, an open session keeps its own.
+    Ice(Vec<IceServer>),
 }
 
 /// A call of a tool of the device (`intent.tool.call`).
@@ -519,6 +595,7 @@ pub fn decode(data: Value) -> Result<Received, ProtocolError> {
             if let Some(wake) = &welcome.wake {
                 wake.check("welcome.wake")?;
             }
+            checked_ice(&welcome.ice, "welcome.ice")?;
             Message::Welcome(welcome)
         }
         INTENT_BEHAVIOR => {
@@ -601,6 +678,11 @@ pub fn decode(data: Value) -> Result<Received, ProtocolError> {
             let _: EmptyPayload = payload_of(&message_type, payload)?;
             Message::Intent(Intent::Acknowledge)
         }
+        INTENT_ICE => {
+            let p: IcePayload = payload_of(&message_type, payload)?;
+            checked_ice(&p.servers, &message_type)?;
+            Message::Intent(Intent::Ice(p.servers))
+        }
         _ => Message::Unknown(message_type),
     };
     Ok(Received { id, at, message })
@@ -642,6 +724,12 @@ struct SleepPayload {
     /// Any value: a reason a newer core added still puts the device to sleep.
     #[allow(dead_code)] // required, never read
     reason: Value,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IcePayload {
+    servers: Vec<IceServer>,
 }
 
 #[derive(Deserialize)]
@@ -708,6 +796,7 @@ mod tests {
                 capabilities: BTreeSet::from(["audio.capture".to_owned()]),
                 voice: true,
                 wake: None,
+                ice: Vec::new(),
             }),
             "a core that does not say talks"
         );

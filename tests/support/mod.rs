@@ -3,6 +3,8 @@
 #![allow(dead_code, clippy::unwrap_used)] // each test file uses part of it; helpers fail loudly
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -32,11 +34,15 @@ pub enum Codes {
 /// `never_approve`), judges enrollment codes per `codes`, and holds links: it accepts the tokens it
 /// handed out (`nst1_p…`) and closes the link with 4401 for any other, welcomes the device with
 /// what it declared but `withheld`, sends `script` (`script_after` the welcome), and closes each link with the next code of
-/// `closes` (if any) `close_after` the welcome. Audio offers are noted and answered 503 (401 when `audio_refused`).
-/// The welcome says `voice` and `wake` when given. Wake word models are served from `wake_models`
+/// `closes` (if any) `close_after` the welcome. Audio offers are noted and answered 503 (401 when `audio_refused`,
+/// by `answer_audio` when given).
+/// The welcome says `voice`, `wake` and `ice` when given. Wake word models are served from `wake_models`
 /// by their digest (404 for any other), each fetch noted. Media offers are noted and answered 503 after `media_hold`, as a
 /// core that never connects: the session stays in its offer until then. [`FakeCore::send`] sends on
 /// the current link.
+/// The core's answer to an audio offer: its SDP.
+pub type AnswerAudio = Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = String> + Send>> + Send + Sync>;
+
 #[derive(Default)]
 pub struct FakeCore {
     pub pending: usize,
@@ -52,6 +58,8 @@ pub struct FakeCore {
     pub close_after: Duration,
     /// Audio offers are answered 401, as for a revoked token.
     pub audio_refused: bool,
+    /// Answers each audio offer (otherwise 503).
+    pub answer_audio: Option<AnswerAudio>,
     pub requests: Mutex<Vec<(Instant, Value)>>,
     pub enrollments: Mutex<Vec<Value>>,
     pub approved: Mutex<Vec<String>>,
@@ -72,6 +80,8 @@ pub struct FakeCore {
     pub link: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Value>>>,
     /// What `welcome` says of `wake` (absent when `None`).
     pub wake: Option<Value>,
+    /// What `welcome` says of `ice` (absent when `None`).
+    pub ice: Option<Value>,
     /// The wake word models served, by the digest asked.
     pub wake_models: BTreeMap<String, Vec<u8>>,
     /// The token and digest of each model fetched.
@@ -206,13 +216,20 @@ async fn poll(State(core): State<Arc<FakeCore>>, Path(id): Path<String>) -> Json
     Json(json!({"status": "pending"}))
 }
 
-async fn offer(State(core): State<Arc<FakeCore>>, headers: HeaderMap, Json(body): Json<Value>) -> StatusCode {
+async fn offer(State(core): State<Arc<FakeCore>>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
     assert_eq!(body["type"], "offer");
     assert!(body["sdp"].as_str().unwrap().contains("m=audio"), "audio is offered");
     assert!(!body["sdp"].as_str().unwrap().contains("m=application"), "no data channel");
     let token = headers["authorization"].to_str().unwrap().trim_start_matches("Bearer ").to_owned();
     core.offers.lock().unwrap().push(token);
-    if core.audio_refused { StatusCode::UNAUTHORIZED } else { StatusCode::SERVICE_UNAVAILABLE }
+    match &core.answer_audio {
+        _ if core.audio_refused => StatusCode::UNAUTHORIZED.into_response(),
+        Some(answer) => {
+            let sdp = answer(body["sdp"].as_str().unwrap().to_owned()).await;
+            Json(json!({"sdp": sdp, "type": "answer"})).into_response()
+        }
+        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 async fn media_offer(State(core): State<Arc<FakeCore>>, headers: HeaderMap, Json(body): Json<Value>) -> StatusCode {
@@ -280,6 +297,9 @@ async fn linked(core: Arc<FakeCore>, mut socket: WebSocket) {
     }
     if let Some(wake) = &core.wake {
         welcome["wake"] = wake.clone();
+    }
+    if let Some(ice) = &core.ice {
+        welcome["ice"] = ice.clone();
     }
     send(&mut socket, &envelope("welcome", "w-1", welcome)).await;
     let (sender, mut sent) = tokio::sync::mpsc::unbounded_channel();

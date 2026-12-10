@@ -94,6 +94,62 @@
             "sensitivity"
           ],
           "additionalProperties": false
+        },
+        "ice": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "urls": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 6,
+                  "maxLength": 512,
+                  "pattern": "^(stun|stuns|turn|turns):\\S+$"
+                },
+                "minItems": 1,
+                "maxItems": 8
+              },
+              "username": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "credential": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              }
+            },
+            "required": [
+              "urls"
+            ],
+            "additionalProperties": false,
+            "if": {
+              "properties": {
+                "urls": {
+                  "contains": {
+                    "pattern": "^turns?:"
+                  }
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "username",
+                "credential"
+              ]
+            },
+            "else": {
+              "properties": {
+                "username": false,
+                "credential": false
+              }
+            }
+          },
+          "minItems": 0,
+          "maxItems": 4
         }
       },
       "required": [

@@ -9,6 +9,7 @@ use crate::client::{Backoff, Given, Outlet};
 use crate::error::Result;
 use crate::i18n::Language;
 use crate::sessions::{Hear, Means, MediaLink};
+use crate::wire::IceServer;
 
 /// Nothing to talk aloud with.
 #[derive(Default)]
@@ -31,8 +32,15 @@ impl VoiceSetup {
     }
 
     pub(crate) async fn open(&mut self, _language: Language) -> Result<(Audio, Option<Hearing>)> {
-        Ok((Audio { gate: None, words: None }, None))
+        Ok((Audio { gate: None, words: None, ice: Ice {} }, None))
     }
+}
+
+/// No WebRTC: no ICE server to keep.
+pub(crate) struct Ice {}
+
+impl Ice {
+    pub(crate) fn set(&self, _given: Vec<IceServer>, _language: Language) {}
 }
 
 /// No audio device is open.
@@ -41,6 +49,8 @@ pub(crate) struct Audio {
     pub(crate) gate: Option<Arc<Gate>>,
     /// No word to listen for.
     pub(crate) words: Option<Arc<Words>>,
+    /// No server to connect through.
+    pub(crate) ice: Ice,
 }
 
 impl Audio {

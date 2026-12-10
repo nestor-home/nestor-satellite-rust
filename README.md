@@ -25,6 +25,12 @@ Capabilities follow what the satellite is given: a text display declares `text.d
 voice activity detector `audio.speech_activity`, a camera `video.capture`, a media indicator
 `media.indicator`, tools or a speaker (its built-in `volume` tool) `device.tools`, and a speaker or `expression.emotion` `device.acknowledge`.
 
+WebRTC connects through the STUN and TURN servers the core gives (rule R1), never others. When the
+core renews them, the voice reconnects through the new ones as soon as the device is asleep and
+nothing occupies it, never during a conversation; an open camera or call session keeps its own. webrtc-rs
+reaches them over plain UDP only: `stuns:`, `turns:`, TURN over TCP and any URL it cannot read are
+skipped, and said so.
+
 A screen with a keyboard, no WebRTC:
 
 ```rust

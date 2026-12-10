@@ -3,8 +3,13 @@
 //! the microphone to the core and the core's voice to the speaker. It lives with the link, and is
 //! offered again, waiting longer between attempts, when it fails while the link is up.
 //!
-//! Offers are sent once ICE gathering is complete (no trickle ICE), so no candidate follows.
+//! Offers are sent once ICE gathering is complete (no trickle ICE), so no candidate follows. Every
+//! peer connection uses exactly the STUN and TURN servers the core last gave the link (R1, [`Ice`]),
+//! and the voice's is made again through newer ones once nothing occupies the device;
+//! webrtc-rs reaches them over plain UDP only, so `stuns:`, `turns:`, TURN over TCP, and any URL it
+//! cannot read or TURN URL without credentials, are skipped and said once.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use reqwest::StatusCode;
+use rtc::ice::url::{ProtoType, SchemeType};
 use rtc::rtp_transceiver::rtp_sender::{RTCRtpCodec, RTCRtpCodingParameters, RTCRtpEncodingParameters, RtpCodecKind};
 use serde::Deserialize;
 use serde_json::json;
@@ -39,7 +45,7 @@ pub(crate) use crate::speech::RecordedVoice;
 use crate::volume::Volume;
 pub(crate) use crate::wake::{Gate, Hearing};
 use crate::wake::{VoiceActivity, WakeEngines};
-use crate::wire::WakeSetting;
+use crate::wire::{IceServer, WakeSetting};
 pub(crate) use crate::words::{Fetch, Words};
 
 /// What the driver gave to talk aloud and film with, before the satellite runs.
@@ -63,7 +69,6 @@ pub(crate) struct VoiceSetup {
     /// The camera: the satellite declares `video.capture`.
     #[cfg(feature = "video")]
     pub(crate) camera: Option<Box<dyn crate::camera::Camera>>,
-    pub(crate) ice_servers: Vec<String>,
     pub(crate) gathering_timeout: Duration,
 }
 
@@ -80,7 +85,6 @@ impl Default for VoiceSetup {
             volume: None,
             #[cfg(feature = "video")]
             camera: None,
-            ice_servers: Vec::new(),
             gathering_timeout: Duration::from_secs(5),
         }
     }
@@ -137,7 +141,7 @@ impl VoiceSetup {
             sink,
             #[cfg(feature = "video")]
             camera: self.camera.take().map(|camera| Arc::new(crate::video::CameraFeed::new(camera))),
-            ice_servers: self.ice_servers.clone(),
+            ice: Ice::default(),
             gathering_timeout: self.gathering_timeout,
         };
         Ok((audio, hearing))
@@ -156,7 +160,8 @@ pub(crate) struct Audio {
     pub(crate) sink: Arc<Mutex<Box<dyn AudioSink>>>,
     #[cfg(feature = "video")]
     pub(crate) camera: Option<Arc<crate::video::CameraFeed>>,
-    pub(crate) ice_servers: Vec<String>,
+    /// The STUN and TURN servers the core last gave (R1).
+    pub(crate) ice: Ice,
     pub(crate) gathering_timeout: Duration,
 }
 
@@ -215,7 +220,8 @@ impl Call {
         let mut backoff = self.link.backoff.clone();
         loop {
             let connected = match self.once().await {
-                Ok(connected) => connected,
+                Ok(Ended::Renewed) => continue,
+                Ok(Ended::Over { connected }) => connected,
                 Err(Error::TokenRefused) => return Err(Error::TokenRefused),
                 Err(error) => {
                     warn!(%error, "audio failed");
@@ -228,12 +234,14 @@ impl Call {
         }
     }
 
-    /// One peer connection, until it ends; whether it connected.
-    async fn once(&self) -> Result<bool> {
+    /// One peer connection, until it ends or newer ICE servers renew it.
+    async fn once(&self) -> Result<Ended> {
+        let mut ice = self.audio.ice.watch();
+        let servers = ice.borrow_and_update().usable.clone();
         let (events, mut signals) = Events::new();
-        let peer = self.peer(events).await?;
+        let peer = self.peer(servers, events).await?;
         let mut tasks = JoinSet::new();
-        let outcome = self.converse(&peer, &mut signals, &mut tasks).await;
+        let outcome = self.converse(&peer, &mut signals, &mut tasks, ice).await;
         tasks.shutdown().await;
         if let Err(error) = peer.close().await {
             debug!(%error, "closing the peer connection");
@@ -241,10 +249,10 @@ impl Call {
         outcome
     }
 
-    async fn peer(&self, events: Arc<Events>) -> Result<Arc<dyn PeerConnection>> {
+    async fn peer(&self, servers: Vec<RTCIceServer>, events: Arc<Events>) -> Result<Arc<dyn PeerConnection>> {
         let mut media = MediaEngine::default();
         media.register_default_codecs()?;
-        peer(media, &self.audio.ice_servers, events).await
+        peer(media, servers, events).await
     }
 
     async fn converse(
@@ -252,7 +260,19 @@ impl Call {
         peer: &Arc<dyn PeerConnection>,
         signals: &mut Signals,
         tasks: &mut JoinSet<()>,
-    ) -> Result<bool> {
+        mut ice: watch::Receiver<Servers>,
+    ) -> Result<Ended> {
+        // Newer servers, then nothing occupying the device (asleep, no call, no tool): never in the
+        // middle of a conversation (R1). Kept across the loop, so a wake before the rest only defers it.
+        let engagement = self.link.engagement.clone();
+        let renewal = async move {
+            if ice.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+            engagement.at_rest().await;
+        };
+        tokio::pin!(renewal);
+
         let track = local_track(&self.link.device_id, "microphone", RtpCodecKind::Audio, opus_codec())?;
         let sender = peer.add_track(track.clone() as Arc<dyn TrackLocal>).await?;
 
@@ -287,6 +307,10 @@ impl Call {
         let mut connected = false;
         loop {
             tokio::select! {
+                () = &mut renewal => {
+                    info!("new ICE servers and nothing occupies the device: audio offered again through them");
+                    return Ok(Ended::Renewed);
+                }
                 Some(track) = signals.tracks.recv() => {
                     tasks.spawn(log_end("speaker", media::play(track, self.audio.sink.clone(), played.clone())));
                 }
@@ -298,12 +322,20 @@ impl Call {
                     }
                     if changed.is_err() || matches!(state, RTCPeerConnectionState::Failed | RTCPeerConnectionState::Closed) {
                         info!(%state, "the audio ended");
-                        return Ok(connected);
+                        return Ok(Ended::Over { connected });
                     }
                 }
             }
         }
     }
+}
+
+/// How a voice connection ended.
+enum Ended {
+    /// It failed or closed; whether it had connected.
+    Over { connected: bool },
+    /// Newer ICE servers, the device at rest: offered again through them at once.
+    Renewed,
 }
 
 impl MediaLink {
@@ -323,20 +355,87 @@ impl MediaLink {
     }
 }
 
+/// The STUN and TURN servers as the core last gave them (`welcome.ice` of the link, then each
+/// `intent.ice`): every new peer connection takes them (R1); the voice's is made again through newer
+/// ones once nothing occupies the device, a session keeps its own.
+#[derive(Clone)]
+pub(crate) struct Ice(Arc<watch::Sender<Servers>>);
+
+impl Default for Ice {
+    fn default() -> Self {
+        Self(Arc::new(watch::Sender::new(Servers::default())))
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Servers {
+    /// What webrtc-rs can use of them.
+    usable: Vec<RTCIceServer>,
+    /// The URLs it cannot, already said.
+    skipped: BTreeSet<String>,
+}
+
+impl Ice {
+    /// Connect through `given` from now on; a URL webrtc-rs cannot reach is skipped, said when it was
+    /// not skipped already (not again at each renewal or link).
+    pub(crate) fn set(&self, given: Vec<IceServer>, language: Language) {
+        let mut usable = Vec::new();
+        let mut skipped = BTreeSet::new();
+        for server in given {
+            let username = server.username.unwrap_or_default();
+            let credential = server.credential.unwrap_or_default();
+            let (urls, unusable): (Vec<String>, Vec<String>) =
+                server.urls.into_iter().partition(|url| reachable(url, &username, &credential));
+            skipped.extend(unusable);
+            if !urls.is_empty() {
+                usable.push(RTCIceServer { urls, username, credential });
+            }
+        }
+        let mut new = Vec::new();
+        // The voice hears of a change of what it can use, not of the same servers given again.
+        self.0.send_if_modified(|servers| {
+            new = skipped.difference(&servers.skipped).cloned().collect();
+            let changed = servers.usable != usable;
+            *servers = Servers { usable, skipped };
+            changed
+        });
+        for url in new {
+            warn!("{}", language.say("ice-skipped", &[("url", url.into())]));
+        }
+    }
+
+    /// The servers a new peer connection uses.
+    pub(crate) fn latest(&self) -> Vec<RTCIceServer> {
+        self.0.borrow().usable.clone()
+    }
+
+    /// The servers, to hear of newer ones.
+    fn watch(&self) -> watch::Receiver<Servers> {
+        self.0.subscribe()
+    }
+}
+
+/// A URL webrtc-rs reads, with the credentials a TURN URL needs, to a `stun:` or `turn:` server over
+/// UDP: all it reaches. Its own parser decides, so a URL it would refuse never fails a whole connection.
+fn reachable(url: &str, username: &str, credential: &str) -> bool {
+    let server =
+        RTCIceServer { urls: vec![url.to_owned()], username: username.to_owned(), credential: credential.to_owned() };
+    server.urls().is_ok_and(|parsed| {
+        parsed
+            .iter()
+            .all(|url| matches!(url.scheme, SchemeType::Stun | SchemeType::Turn) && url.proto == ProtoType::Udp)
+    })
+}
+
 /// A peer connection with `media`'s codecs, its ICE candidates gathered on this machine's interfaces
-/// (and through `ice_servers`): it only connects out, it listens for nobody (M4).
+/// and through the `ice` servers: it only connects out, it listens for nobody (M4).
 pub(crate) async fn peer(
     mut media: MediaEngine,
-    ice_servers: &[String],
+    ice: Vec<RTCIceServer>,
     events: Arc<Events>,
 ) -> Result<Arc<dyn PeerConnection>> {
     let registry = register_default_interceptors(Registry::new(), &mut media)?;
-    let ice_servers = if ice_servers.is_empty() {
-        Vec::new()
-    } else {
-        vec![RTCIceServer { urls: ice_servers.to_vec(), ..Default::default() }]
-    };
-    let config = RTCConfigurationBuilder::new().with_ice_servers(ice_servers).build();
+    let config = RTCConfigurationBuilder::new().with_ice_servers(ice).build();
     let peer = PeerConnectionBuilder::new()
         .with_configuration(config)
         .with_media_engine(media)
@@ -436,4 +535,50 @@ pub(crate) fn opus_codec() -> RTCRtpCodec {
 fn rand_ssrc() -> u32 {
     let bytes = *uuid::Uuid::new_v4().as_bytes();
     u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    /// What was logged.
+    #[derive(Clone, Default)]
+    struct Logged(Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl Write for Logged {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().write(bytes)
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_url_it_cannot_use_is_said_once_however_often_the_core_gives_it() {
+        let tls = "turns:relay.example.org:5349?transport=tcp".to_owned();
+        let given = || {
+            ["a", "b"]
+                .map(|username| IceServer {
+                    urls: vec![tls.clone(), "turn:relay.example.org:3478".into()],
+                    username: Some(username.into()),
+                    credential: Some("secret".into()),
+                })
+                .to_vec()
+        };
+        let logged = Logged::default();
+        let writer = logged.clone();
+        let subscriber = tracing_subscriber::fmt().with_writer(move || writer.clone()).finish();
+        let ice = Ice::default();
+        tracing::subscriber::with_default(subscriber, || {
+            ice.set(given(), Language::En);
+            ice.set(given(), Language::En);
+        });
+        let logged = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+        assert_eq!(logged.matches(&tls).count(), 1, "{logged}");
+        assert_eq!(ice.latest().len(), 2, "both servers kept through their UDP URL");
+    }
 }

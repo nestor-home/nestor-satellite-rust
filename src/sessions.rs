@@ -127,6 +127,8 @@ pub(crate) struct MediaLink {
     pub(crate) token: String,
     pub(crate) device_id: String,
     pub(crate) body: Arc<dyn Body>,
+    /// What occupies the device: the voice renews its connection only when nothing does (R1).
+    pub(crate) engagement: Arc<Engagement>,
     /// The voice's delay between offers.
     pub(crate) backoff: Backoff,
 }

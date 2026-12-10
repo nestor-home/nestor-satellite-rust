@@ -86,6 +86,7 @@ fn the_sdk_knows_every_value_the_core_may_send() {
             wire::INTENT_BEAT,
             wire::INTENT_BEHAVIOR,
             wire::INTENT_EXPRESSION,
+            wire::INTENT_ICE,
             wire::INTENT_IDENTIFY,
             wire::INTENT_LISTEN,
             wire::INTENT_MEDIA_CLOSE,
@@ -207,7 +208,66 @@ fn from_core() -> Vec<Value> {
         json!({"type": "intent.wake_word", "id": "m-18", "at": at, "payload": wake()}),
         json!({"type": "intent.wake_word", "id": "m-19", "at": at,
                "payload": {"word": "Zoé", "variants": ["Zoe"], "sensitivity": 1}}),
+        json!({"type": "welcome", "id": "m-22", "at": at,
+               "payload": {"device_id": "enceinte-salon", "room": "salon", "capabilities": [], "ice": ice()}}),
+        json!({"type": "welcome", "id": "m-23", "at": at,
+               "payload": {"device_id": "enceinte-salon", "room": "salon", "capabilities": [], "ice": []}}),
+        json!({"type": "intent.ice", "id": "m-24", "at": at, "payload": {"servers": ice()}}),
+        json!({"type": "intent.ice", "id": "m-25", "at": at, "payload": {"servers": []}}),
     ]
+}
+
+fn ice() -> Value {
+    json!([
+        {"urls": ["stun:turn.example.org:3478"]},
+        {"urls": ["turn:turn.example.org:3478?transport=udp", "turns:turn.example.org:5349?transport=tcp"],
+         "username": "1765400000:enceinte-salon", "credential": "c2VjcmV0"},
+    ])
+}
+
+#[test]
+fn the_sdk_refuses_ice_servers_the_schemas_refuse() {
+    type Breakage = (&'static str, fn(&mut Value));
+    let breakages: [Breakage; 19] = [
+        ("null servers", |s| *s = Value::Null),
+        ("five servers", |s| *s = json!((0..5).map(|_| json!({"urls": ["stun:a"]})).collect::<Vec<_>>())),
+        ("a server without urls", |s| drop(s[0].as_object_mut().unwrap().remove("urls"))),
+        ("a server with no url", |s| s[0]["urls"] = json!([])),
+        ("a server with nine urls", |s| s[0]["urls"] = json!(vec!["stun:a"; 9])),
+        ("an http url", |s| s[0]["urls"] = json!(["https://turn.example.org"])),
+        ("a scheme alone", |s| s[0]["urls"] = json!(["stuns:"])),
+        ("a url with a space", |s| s[0]["urls"] = json!(["stun:turn.example.org :3478"])),
+        ("a url too long", |s| s[0]["urls"] = json!([format!("stun:{}", "é".repeat(508))])),
+        ("an empty username", |s| s[1]["username"] = json!("")),
+        ("an empty credential", |s| s[1]["credential"] = json!("")),
+        ("a username too long", |s| s[1]["username"] = json!("é".repeat(513))),
+        ("a credential too long", |s| s[1]["credential"] = json!("é".repeat(513))),
+        ("a username alone", |s| drop(s[1].as_object_mut().unwrap().remove("credential"))),
+        ("a credential alone", |s| drop(s[1].as_object_mut().unwrap().remove("username"))),
+        ("a turn server without credentials", |s| {
+            drop(s[1].as_object_mut().unwrap().remove("username"));
+            drop(s[1].as_object_mut().unwrap().remove("credential"));
+        }),
+        ("a stun server with credentials", |s| {
+            s[0]["username"] = json!("x");
+            s[0]["credential"] = json!("y");
+        }),
+        ("a null credential", |s| s[1]["credential"] = Value::Null),
+        ("an unknown server field", |s| s[0]["credentialType"] = json!("password")),
+    ];
+    let at = "2026-10-30T12:00:00+00:00";
+    for (what, breakage) in breakages {
+        let mut servers = ice();
+        breakage(&mut servers);
+        let intent = json!({"type": "intent.ice", "id": "m", "at": at, "payload": {"servers": servers}});
+        let welcome = json!({"type": "welcome", "id": "m", "at": at,
+                             "payload": {"device_id": "a", "room": "b", "capabilities": [], "ice": servers}});
+        for message in [intent, welcome] {
+            let name = format!("{}.json", message["type"].as_str().unwrap());
+            assert!(!validator(&name).is_valid(&message), "{what}: the schema accepts {message}");
+            assert!(wire::decode(message.clone()).is_err(), "{what}: the SDK accepts {message}");
+        }
+    }
 }
 
 fn wake() -> Value {

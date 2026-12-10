@@ -49,7 +49,7 @@ impl Connection {
     /// released (the connection closed, the camera switched off if nothing else films).
     async fn carry(&self, opening: MediaOpen, mut stop: Stop) -> Result<()> {
         let (events, mut signals) = Events::new();
-        let peer = peer(engine()?, &self.audio.ice_servers, events).await?;
+        let peer = peer(engine()?, self.audio.ice.latest(), events).await?;
         let mut tasks = JoinSet::new();
         #[cfg_attr(not(feature = "video"), allow(unused_mut))]
         let mut filming = false;
