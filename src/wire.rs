@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::protocol::{Behavior, Expression, Manifest, ProtocolError, WakeBy, WakeEngine};
+use crate::protocol::{Behavior, Expression, Manifest, Meaning, ProtocolError, WakeBy, WakeEngine};
 
 /// `hello`: the first message of a link, the device's manifest and its token.
 pub const HELLO: &str = "hello";
@@ -70,7 +70,7 @@ pub const INTENT_SLEEP: &str = "intent.sleep";
 pub const INTENT_WAKE_WORD: &str = "intent.wake_word";
 /// `intent.tool.call`: the assistant calls a tool of the device.
 pub const INTENT_TOOL_CALL: &str = "intent.tool.call";
-/// `intent.acknowledge`: a quick action succeeded; show it briefly, say nothing.
+/// `intent.acknowledge`: what the core says of a turn (heard, done, failed); show it briefly, say nothing.
 pub const INTENT_ACKNOWLEDGE: &str = "intent.acknowledge";
 /// `intent.ice`: the STUN and TURN servers to connect with from now on (R1).
 pub const INTENT_ICE: &str = "intent.ice";
@@ -468,8 +468,8 @@ pub enum Intent {
     WakeWord(WakeSetting),
     /// The assistant calls a tool of the device: answer with [`tool_result`].
     ToolCall(ToolCall),
-    /// A quick action succeeded: show it briefly (a nod, a chime), say nothing.
-    Acknowledge,
+    /// What the core says of a turn: show it briefly (a cue, a nod, a short tone), say nothing.
+    Acknowledge(Meaning),
     /// The STUN and TURN servers every new WebRTC connection uses from now on (R1), replacing
     /// those of `welcome` or the previous `intent.ice`; the voice reconnects through them once
     /// nothing occupies the device, an open session keeps its own.
@@ -675,8 +675,8 @@ pub fn decode(data: Value) -> Result<Received, ProtocolError> {
             Message::Intent(Intent::ToolCall(call))
         }
         INTENT_ACKNOWLEDGE => {
-            let _: EmptyPayload = payload_of(&message_type, payload)?;
-            Message::Intent(Intent::Acknowledge)
+            let p: AcknowledgePayload = payload_of(&message_type, payload)?;
+            Message::Intent(Intent::Acknowledge(p.meaning))
         }
         INTENT_ICE => {
             let p: IcePayload = payload_of(&message_type, payload)?;
@@ -716,6 +716,12 @@ struct TextPayload {
 #[serde(deny_unknown_fields)]
 struct UpdatePayload {
     version: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AcknowledgePayload {
+    meaning: Meaning,
 }
 
 #[derive(Deserialize)]
@@ -869,7 +875,12 @@ mod tests {
                 arguments
             }))
         );
-        assert_eq!(nestor(&message(INTENT_ACKNOWLEDGE, json!({}))).message, Message::Intent(Intent::Acknowledge));
+        for meaning in Meaning::ALL {
+            assert_eq!(
+                nestor(&message(INTENT_ACKNOWLEDGE, json!({"meaning": meaning}))).message,
+                Message::Intent(Intent::Acknowledge(meaning))
+            );
+        }
         assert_eq!(
             nestor(&message(INTENT_TEXT, json!({"text": "Il fait 21 °C."}))).message,
             Message::Intent(Intent::Text { text: "Il fait 21 °C.".into(), last: true }),
@@ -951,7 +962,9 @@ mod tests {
             message(INTENT_TOOL_CALL, json!({"call_id": "c", "name": "Nod", "arguments": {}})),
             message(INTENT_TOOL_CALL, json!({"call_id": "c", "name": "nod", "arguments": []})),
             message(INTENT_TOOL_CALL, json!({"call_id": "c", "name": "nod", "arguments": {}, "risk": "read"})),
-            message(INTENT_ACKNOWLEDGE, json!({"sound": true})),
+            message(INTENT_ACKNOWLEDGE, json!({})),
+            message(INTENT_ACKNOWLEDGE, json!({"meaning": "thinking"})),
+            message(INTENT_ACKNOWLEDGE, json!({"meaning": "done", "sound": true})),
             json!({"type": "intent.beat", "id": "m", "at": "2026-10-30T12:00:00Z"}).to_string(),
             json!({"type": "intent.beat", "id": "m", "at": "2026-10-30T12:00:00Z", "payload": {}, "x": 1}).to_string(),
             json!({"type": "intent.beat", "id": "", "at": "2026-10-30T12:00:00Z", "payload": {}}).to_string(),

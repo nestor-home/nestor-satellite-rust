@@ -1,5 +1,5 @@
 //! The level of the device's speaker (feature `voice`): a software gain on everything it plays (the
-//! core's voice, a call, the chime, the recorded clips), kept next to the token across restarts.
+//! core's voice, a call, the cues, the recorded clips), kept next to the token across restarts.
 //!
 //! A device that plays audio offers the assistant the built-in tool `volume`, the same in every Nestor
 //! SDK; the application reads and changes the level through [`Volume`] (hardware buttons).

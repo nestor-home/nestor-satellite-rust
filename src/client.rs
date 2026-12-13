@@ -75,6 +75,8 @@ pub struct Satellite {
     voice: VoiceSetup,
     /// The device code is said through the sink with the bundled clips.
     speaks: bool,
+    /// The meanings of `intent.acknowledge` the speaker plays a cue for.
+    cues: BTreeSet<protocol::Meaning>,
     configured: StdMutex<Option<Handed>>,
     refused: StdMutex<HashSet<EnrollmentCode>>,
     slot: Slot,
@@ -117,6 +119,7 @@ impl Satellite {
                 presenter: Presenter { display: None, voice: None, speech: None, language: Language::from_env() },
                 voice: VoiceSetup::default(),
                 speaks: false,
+                cues: protocol::Meaning::ALL.into(),
                 configured: StdMutex::new(None),
                 refused: StdMutex::new(HashSet::new()),
                 slot: Arc::new(StdMutex::new(None)),
@@ -306,7 +309,8 @@ impl Satellite {
         let announced = Announced {
             body: self.body.clone(),
             language: self.presenter.language,
-            chime: session.audio.recorded(),
+            voice: session.audio.recorded(),
+            cues: self.cues.clone(),
             shared: self.shared.clone(),
         };
         let mut dispatcher = Dispatcher::new(Arc::new(announced));
@@ -669,6 +673,16 @@ impl SatelliteBuilder {
         self
     }
 
+    /// The meanings of `intent.acknowledge` the [`sink`](Self::sink) plays a short bundled cue for:
+    /// all by default (a soft note when heard, a chime when done, a low tone when failed). Leave
+    /// [`Meaning::Heard`](crate::Meaning::Heard) out for a device that stays silent while the
+    /// assistant works. The [`Body`] receives every meaning either way.
+    #[cfg(feature = "voice")]
+    pub fn cues(mut self, cues: impl IntoIterator<Item = protocol::Meaning>) -> Self {
+        self.satellite.cues = cues.into_iter().collect();
+        self
+    }
+
     /// What hears the household's wake word in the [`source`](Self::source) on the device: the
     /// microphone goes to the core from the end of the word until the core puts it back to sleep.
     /// The word, its variants and sensitivity are the ones the core gives (`welcome.wake`,
@@ -910,13 +924,15 @@ fn from_env() -> Result<Option<Enrollment>> {
 }
 
 /// The driver's body, with identify requests said in the log too (a person looks for the device),
-/// and a quick action acknowledged with a chime when the device has a speaker allowed, unless a call
-/// is open or its recorded voice speaks.
+/// and each meaning of `intent.acknowledge` played as its cue when the device has a speaker allowed,
+/// unless a call is open or its recorded voice speaks.
 struct Announced {
     body: Arc<dyn Body>,
     language: Language,
-    /// The bundled voice, through a real speaker.
-    chime: Option<Arc<RecordedVoice>>,
+    /// The bundled voice and its cues, through a real speaker.
+    voice: Option<Arc<RecordedVoice>>,
+    /// The meanings it plays a cue for.
+    cues: BTreeSet<protocol::Meaning>,
     shared: Arc<Shared>,
 }
 
@@ -946,13 +962,16 @@ impl Body for Announced {
         self.body.connected(up);
     }
 
-    /// The chime is skipped during a call: it would play into the person's ear.
-    fn acknowledge(&self) {
-        self.body.acknowledge();
-        let quiet =
-            || !self.shared.allows(protocol::AUDIO_PLAYBACK) || self.shared.engagement.uses().contains(&Use::Call);
-        if let Some(chime) = self.chime.as_ref().filter(|_| !quiet()) {
-            chime.acknowledge();
+    /// No cue during a call: it would play into the person's ear.
+    fn acknowledge(&self, meaning: protocol::Meaning) {
+        self.body.acknowledge(meaning);
+        let quiet = || {
+            !self.cues.contains(&meaning)
+                || !self.shared.allows(protocol::AUDIO_PLAYBACK)
+                || self.shared.engagement.uses().contains(&Use::Call)
+        };
+        if let Some(voice) = self.voice.as_ref().filter(|_| !quiet()) {
+            voice.cue(meaning);
         }
     }
 }
