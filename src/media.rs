@@ -131,7 +131,7 @@ pub(crate) async fn play(
 }
 
 /// Plays the core's Opus `packets` into the sink, taking it for one packet at a time: the device's
-/// own sounds (a chime) fit between two packets, never in the middle of one.
+/// own sounds (a cue) fit between two packets, never in the middle of one.
 async fn voice(packets: impl Stream<Item = Bytes>, sink: Arc<Mutex<Box<dyn AudioSink>>>, played: Played) -> Result<()> {
     let mut decoder = Decoder::new(sink.lock().await.sample_rate())?;
     let mut packets = std::pin::pin!(packets);
@@ -152,6 +152,7 @@ mod tests {
     use super::*;
     use crate::audio::RecordingSink;
     use crate::i18n::Language;
+    use crate::protocol::Meaning;
     use crate::speech::RecordedVoice;
 
     #[tokio::test(start_paused = true)]
@@ -168,7 +169,7 @@ mod tests {
         let speech = RecordedVoice::new(sink.clone(), Language::En);
         let link = tokio::spawn(voice(core, sink, Arc::new(|_: &[i16]| {})));
         tokio::time::sleep(Duration::from_millis(500)).await;
-        speech.acknowledge();
+        speech.cue(Meaning::Done);
         link.await.unwrap().unwrap();
         tokio::time::sleep(Duration::from_secs(1)).await;
         let played = recording.played();

@@ -10,10 +10,12 @@
 //! Its microphone goes to Nestor only once woken: by the household's word, heard on the device, or by
 //! Enter with `--enter-to-talk` (an empty line wakes it, another cuts it off), or right after a
 //! question Nestor asks aloud. Nestor puts it back to sleep once the conversation ends or nothing more is
-//! said to it. A quick action that succeeded is acknowledged with a short chime. The word, its
-//! variants and its sensitivity are the ones Nestor gives, heard by keyword spotting (a sherpa-onnx
-//! model fetched once into `~/.cache/nestor-satellite`, or the folder given with `--keywords-model`);
-//! `--wake-word`, `--wake-variants` and `--wake-sensitivity` apply until Nestor gives its own.
+//! said to it. Short cues say what Nestor makes of a turn, never in words: a soft one when it heard you
+//! and is at work (`--no-heard-cue` turns it off), a chime when a quick action was done, a low tone
+//! when it could not answer. The word, its variants and its sensitivity are the ones Nestor gives,
+//! heard by keyword spotting (a sherpa-onnx model fetched once into `~/.cache/nestor-satellite`, or
+//! the folder given with `--keywords-model`); `--wake-word`, `--wake-variants` and
+//! `--wake-sensitivity` apply until Nestor gives its own.
 //!
 //! With `--camera` (a V4L2 device such as /dev/video0 on Linux, or `test-pattern`), the people allowed
 //! to can also watch through it from Nestor, and with the microphone and speaker call through it.
@@ -33,7 +35,7 @@ use nestor_satellite::detectors::{EarshotVad, KeywordEngine};
 use nestor_satellite::devices::{Microphone, Speaker, device_names};
 use nestor_satellite::wire::{DEFAULT_WAKE_SENSITIVITY, WakeSetting};
 use nestor_satellite::{
-    Device, Enrollment, EnrollmentCode, Error, IDENTIFY, Language, Manifest, Observer, PairingUri, Satellite,
+    Device, Enrollment, EnrollmentCode, Error, IDENTIFY, Language, Manifest, Meaning, Observer, PairingUri, Satellite,
     TEXT_INPUT, TokenStore, Use, WakeEngines,
 };
 use tracing_subscriber::EnvFilter;
@@ -106,6 +108,10 @@ struct Run {
     /// An empty line on stdin wakes it, another cuts it off.
     #[arg(long)]
     enter_to_talk: bool,
+    /// No soft cue when Nestor heard you and is at work on it (the cues of an action done and of a
+    /// failure still play).
+    #[arg(long, conflicts_with_all = ["text_only", "test_audio"])]
+    no_heard_cue: bool,
     /// The input device (part of its name; default: the system's).
     #[arg(long)]
     input_device: Option<String>,
@@ -215,7 +221,12 @@ fn satellite(run: Run, language: Language) -> Result<Satellite, String> {
                 None => KeywordEngine::new(cache_dir()),
             };
             let engines = WakeEngines::new().keywords(keywords);
-            builder = builder.source(microphone).sink(speaker).wake_engines(engines).vad(EarshotVad::default());
+            builder = builder
+                .source(microphone)
+                .sink(speaker)
+                .cues(Meaning::ALL.into_iter().filter(|m| !(run.no_heard_cue && *m == Meaning::Heard)))
+                .wake_engines(engines)
+                .vad(EarshotVad::default());
             if let Some(word) = run.wake_word {
                 let sensitivity = run.wake_sensitivity.unwrap_or(DEFAULT_WAKE_SENSITIVITY);
                 let variants = run.wake_variants.iter().map(|variant| variant.trim()).filter(|v| !v.is_empty());

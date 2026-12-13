@@ -52,9 +52,10 @@ pub const MEDIA_INDICATOR: &str = "media.indicator";
 /// [`Tool`](crate::Tool); the manifest lists them.
 pub const TOOLS: &str = "device.tools";
 
-/// The device shows a quick action that succeeded (`intent.acknowledge`): a nod, a blink, a short
-/// chime, never speech. Declared when the device can show it: a speaker for the bundled chime, or
-/// `expression.emotion` for [`Body::acknowledge`](crate::Body::acknowledge) (a nod).
+/// The device shows what the core says of a turn (`intent.acknowledge` and its [`Meaning`]): heard,
+/// done or failed, briefly and never with speech (a cue, a nod, a short tone). Declared when the
+/// device can show it: a speaker for the bundled cues, or `expression.emotion` for
+/// [`Body::acknowledge`](crate::Body::acknowledge).
 pub const ACKNOWLEDGE: &str = "device.acknowledge";
 
 /// At most this many capabilities in a manifest.
@@ -136,6 +137,33 @@ impl Expression {
     }
 }
 
+/// What the core says of a turn in `intent.acknowledge`, to show briefly and never with speech.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Meaning {
+    /// The turn was heard and the assistant is at work on it: a thinking cue. It comes again while
+    /// the answer is slow.
+    Heard,
+    /// A quick action asked aloud was done, and nothing will be said of it: a nod, a short chime.
+    Done,
+    /// The assistant could not answer, and no words will come: a short error tone, a shake of the head.
+    Failed,
+}
+
+impl Meaning {
+    /// Every meaning, in the schema's order.
+    pub const ALL: [Self; 3] = [Self::Heard, Self::Done, Self::Failed];
+
+    /// The wire name (`"heard"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Heard => "heard",
+            Self::Done => "done",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// What woke the device (`observation.wake`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -210,6 +238,12 @@ impl Waking {
 }
 
 impl fmt::Display for Behavior {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Display for Meaning {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())
     }

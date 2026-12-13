@@ -389,8 +389,8 @@ impl Body for Outputs {
         self.note(format!("engaged [{}]", uses.join(" ")));
     }
 
-    fn acknowledge(&self) {
-        self.note("acknowledge".into());
+    fn acknowledge(&self, meaning: nestor_satellite::Meaning) {
+        self.note(format!("acknowledge {meaning}"));
     }
 }
 
