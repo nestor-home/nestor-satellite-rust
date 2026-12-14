@@ -2,7 +2,7 @@
 name = "nestor-satellite"
 version = "0.11.1"
 edition = "2024"
-rust-version = "1.91"
+rust-version = "1.95"
 description = "Rust SDK to write Nestor satellite drivers: pairing, the WebSocket link, text, and WebRTC audio as a feature."
 license = "MIT"
 authors = ["Mathis Lambert"]

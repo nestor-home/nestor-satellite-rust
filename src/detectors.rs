@@ -38,8 +38,6 @@ const FETCH_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// The rate Earshot reads.
 const RATE: u32 = 16_000;
-/// What Earshot reads at a time: 16 ms at 16 kHz.
-const EARSHOT_CHUNK: usize = 256;
 /// How the model marks the start of a word.
 const WORD_START: char = '▁';
 
@@ -315,7 +313,13 @@ pub struct EarshotVad {
 impl EarshotVad {
     /// Speech from a score of `threshold`, from 0 to 1.
     pub fn with_threshold(threshold: f32) -> Self {
-        Self { detector: Box::default(), threshold, waiting: Vec::new(), resampler: None, speech: false }
+        Self {
+            detector: earshot::Detector::default_boxed(),
+            threshold,
+            waiting: Vec::new(),
+            resampler: None,
+            speech: false,
+        }
     }
 
     /// `pcm` at 16 kHz, added to what waits: averaged down from a multiple of it (48 kHz), resampled
@@ -343,11 +347,11 @@ impl Default for EarshotVad {
 impl VoiceActivity for EarshotVad {
     fn speech(&mut self, pcm: &[i16], sample_rate: u32) -> bool {
         self.down(pcm, sample_rate);
-        let (chunks, _) = self.waiting.as_chunks::<EARSHOT_CHUNK>();
+        let (chunks, _) = self.waiting.as_chunks::<{ earshot::FRAME_SIZE }>();
         for chunk in chunks {
-            self.speech = self.detector.predict_f32(chunk) >= self.threshold;
+            self.speech = self.detector.predict(chunk.as_slice()).as_f32() >= self.threshold;
         }
-        let read = chunks.len() * EARSHOT_CHUNK;
+        let read = chunks.len() * earshot::FRAME_SIZE;
         self.waiting.drain(..read);
         self.speech
     }

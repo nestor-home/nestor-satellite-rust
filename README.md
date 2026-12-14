@@ -233,7 +233,7 @@ nestor-satellite run --core http://nestor.local:8471 --room salon --wake-word "N
 nestor-satellite run --core http://nestor.local:8471 --room bureau --enter-to-talk   # Enter talks, Enter cuts off
 ```
 
-Building needs Rust 1.91+ and a C compiler; the `voice` feature also needs `cmake`, and on Linux
+Building needs Rust 1.95+ and a C compiler; the `voice` feature also needs `cmake`, and on Linux
 the `audio` feature ALSA (`apt install libasound2-dev pkg-config`). The recorded voice that says device
 codes is shared under CC BY 4.0, the chime under CC0: see [`voice/LICENSE`](voice/LICENSE).
 
