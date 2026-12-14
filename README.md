@@ -238,6 +238,7 @@ nestor-satellite run --core https://nestor.example.org --room entree --camera /d
 nestor-satellite run --core http://nestor.local:8471 --room salon --wake-word "Nestor" \
   --wake-variants "Nester,Nestore" --wake-sensitivity 0.6  # until Nestor gives its word; --keywords-model <dir> for another model
 nestor-satellite run --core http://nestor.local:8471 --room bureau --enter-to-talk   # Enter talks, Enter cuts off
+nestor-satellite run --core http://nestor.local:8471 --room chambre --no-heard-cue   # silent while Nestor works
 ```
 
 Building needs Rust 1.91+ and a C compiler; the `voice` feature also needs `cmake`, and on Linux
