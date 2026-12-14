@@ -216,8 +216,7 @@ async fn fetch_keywords_model(cache: &Path) -> Result<PathBuf, WakeWordError> {
     info!(url = KEYWORDS_MODEL_URL, "fetching the keyword spotting model, once");
     let failed =
         |error: &dyn std::fmt::Display| WakeWordError(format!("cannot fetch the keyword spotting model: {error}"));
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let http = reqwest::Client::builder().timeout(FETCH_TIMEOUT).build().map_err(|e| failed(&e))?;
+    let http = crate::client::http_client(FETCH_TIMEOUT).map_err(|e| failed(&e))?;
     let mut response = http.get(KEYWORDS_MODEL_URL).send().await.map_err(|e| failed(&e))?;
     if !response.status().is_success() {
         return Err(failed(&response.status()));

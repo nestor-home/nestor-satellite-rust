@@ -179,10 +179,7 @@ impl Satellite {
 
     /// [`run`](Self::run) until `shutdown` completes, then release the audio devices.
     pub async fn run_until(mut self, shutdown: impl Future<Output = ()>) -> Result<()> {
-        // reqwest comes without a crypto provider: the process's is ring, which the SDK already uses,
-        // unless the application installed its own first.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let http = Client::builder().timeout(Duration::from_secs(10)).build()?;
+        let http = http_client(Duration::from_secs(10))?;
         let language = self.presenter.language;
         let (mut audio, hearing) = self.voice.open(language).await?;
         let wiring: Arc<dyn Outlet> =
@@ -602,6 +599,14 @@ enum End {
 }
 
 /// The link's address: the core's base URL with `ws` for `http`, `wss` for `https`.
+/// An HTTP client that gives up after `timeout`. reqwest comes without a crypto provider: the
+/// process's is ring, which the SDK already uses, unless the application installed its own first.
+pub(crate) fn http_client(timeout: Duration) -> reqwest::Result<Client> {
+    #[expect(deprecated, reason = "ring is the SDK's provider; its post-quantum key exchange needs aws-lc-rs")]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    Client::builder().timeout(timeout).build()
+}
+
 fn ws_url(core: &str) -> String {
     match core.strip_prefix("http") {
         Some(rest) => format!("ws{rest}"),
