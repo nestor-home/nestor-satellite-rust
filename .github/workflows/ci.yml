@@ -33,6 +33,9 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # The cache keeps target/sherpa-onnx-prebuilt's folders without their files, and sherpa-onnx-sys
+      # trusts an existing folder: a rebuilt sherpa-onnx-sys would then link against nothing.
+      - run: rm -rf target/sherpa-onnx-prebuilt
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo test --all-features
@@ -51,6 +54,9 @@ jobs:
           packages: libasound2-dev pkg-config
       - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
+      # The cache keeps target/sherpa-onnx-prebuilt's folders without their files, and sherpa-onnx-sys
+      # trusts an existing folder: a rebuilt sherpa-onnx-sys would then link against nothing.
+      - run: rm -rf target/sherpa-onnx-prebuilt
       - run: cargo check --all-targets --all-features
 
   conformance:
@@ -69,6 +75,9 @@ jobs:
           packages: libasound2-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # The cache keeps target/sherpa-onnx-prebuilt's folders without their files, and sherpa-onnx-sys
+      # trusts an existing folder: a rebuilt sherpa-onnx-sys would then link against nothing.
+      - run: rm -rf target/sherpa-onnx-prebuilt
       - run: cargo test --all-features --test conformance -- --nocapture
         env:
           NESTOR_CONFORMANCE: required
