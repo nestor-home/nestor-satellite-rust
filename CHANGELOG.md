@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.2](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.11.1...v0.11.2) (2026-12-14)
+
+
+### Bug Fixes
+
+* **deps:** update rust crate earshot to v2 ([#83](https://github.com/nestor-home/nestor-satellite-rust/issues/83)) ([6e629cf](https://github.com/nestor-home/nestor-satellite-rust/commit/6e629cfe3efec6a2abec4d7001a82b33c56972ad))
+
 ## [0.11.1](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.11.0...v0.11.1) (2026-12-13)
 
 
