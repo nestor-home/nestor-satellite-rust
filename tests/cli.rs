@@ -1,4 +1,4 @@
-//! The command's wake word options: what it refuses before it runs.
+//! The command's options: what it refuses before it runs.
 #![cfg(feature = "cli")]
 #![allow(clippy::unwrap_used)] // test helpers fail loudly
 
@@ -15,8 +15,8 @@ fn run(args: &[&str]) -> (bool, String) {
 }
 
 #[test]
-fn the_wake_word_options_that_cannot_go_together_are_refused_before_anything_runs() {
-    let cases: [(&[&str], &str); 7] = [
+fn the_options_that_cannot_go_together_are_refused_before_anything_runs() {
+    let cases: [(&[&str], &str); 9] = [
         (&["--test-audio", "--wake-word", "Nestor"], "--test-audio"),
         (&["--wake-variants", "Nester"], "--wake-word"),
         (&["--wake-sensitivity", "0.7"], "--wake-word"),
@@ -24,6 +24,8 @@ fn the_wake_word_options_that_cannot_go_together_are_refused_before_anything_run
         (&["--wake-word", &"n".repeat(65)], "1 to 64"),
         (&["--test-audio", "--keywords-model", "kws/"], "--test-audio"),
         (&["--text-only", "--keywords-model", "kws/"], "--text-only"),
+        (&["--text-only", "--no-heard-cue"], "--text-only"),
+        (&["--test-audio", "--no-heard-cue"], "--test-audio"),
     ];
     for (args, named) in cases {
         let (ran, said) = run(args);

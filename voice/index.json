@@ -38,6 +38,8 @@
     }
   },
   "sounds": {
-    "acknowledge": "acknowledge.wav"
+    "heard": "heard.wav",
+    "done": "done.wav",
+    "failed": "failed.wav"
   }
 }

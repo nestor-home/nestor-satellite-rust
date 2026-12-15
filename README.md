@@ -58,12 +58,15 @@ A speaker (`cargo add nestor-satellite --features audio`):
 
 ```rust
 use nestor_satellite::devices::{Microphone, Speaker};
-use nestor_satellite::{Behavior, Body, Device, IDENTIFY, Manifest, Satellite, TokenStore};
+use nestor_satellite::{Behavior, Body, Device, IDENTIFY, Manifest, Meaning, Satellite, TokenStore};
 
 struct Led;
 impl Body for Led {
     fn behavior(&self, behavior: Behavior) {
         println!("attitude: {behavior}"); // light the ring, from a task of its own
+    }
+    fn acknowledge(&self, meaning: Meaning) {
+        println!("flash: {meaning}"); // heard, done or failed: a short flash of its own colour
     }
 }
 
@@ -143,12 +146,16 @@ What occupies the device is told to the body as one set, each time it changes:
 `Snapshot` (a picture being taken) and `Tool` (a tool running). A robot raises its head while the
 set is not empty and lowers it once it is; `observer.engaged()` reads it from anywhere.
 
-When a quick action a person asked for succeeds, Nestor does not say it: it sends
-`intent.acknowledge`. The SDK calls `Body::acknowledge()` (a nod, a blink) and, with a speaker the
-household allowed, plays a short bundled chime. The satellite declares `device.acknowledge` when it
-can show it (a speaker, or `expression.emotion`); Nestor sends the intent only then, and speaks
-otherwise. The chime never cuts anything: it is skipped while the device's recorded voice speaks or
-a call is open, and otherwise is played whole between two packets of Nestor's voice.
+Nestor tells the device what it makes of a turn without words, with `intent.acknowledge` and a
+`Meaning`: `Heard` (it heard the person and is at work on it; again while the answer is slow),
+`Done` (a quick action asked aloud was done, nothing will be said) or `Failed` (it could not answer,
+no words will come). The SDK calls `Body::acknowledge(meaning)` (a tilt of the head, a nod, a shake)
+and, with a speaker the household allowed, plays the meaning's short bundled cue: a soft note, a
+chime, a low tone. `.cues([Meaning::Done, Meaning::Failed])` leaves out the cue of a heard turn; the
+body receives every meaning either way. The satellite declares `device.acknowledge` when it can show
+it (a speaker, or `expression.emotion`); Nestor sends the intent only then. A cue cuts the cue
+before it but never the device's recorded voice, plays nothing during a call, and is otherwise
+played whole between two packets of Nestor's voice.
 
 A device can offer tools of its own to the assistant, in the conversations that go through it (at
 most 20). Each has a name, what it does (in English, for the model), the JSON Schema of its
@@ -184,7 +191,7 @@ past its time is not cut: the device stays engaged in `Use::Tool` until it ends.
 
 A device with a speaker (`--features voice`) has one tool built in, `volume`: the assistant turns
 the sound up or down by 15, or sets it from 0 to 100 (`{"change": "set", "level": 40}`). The level
-is a gain on everything the speaker plays (Nestor's voice, a call, the chime, the device code), 100
+is a gain on everything the speaker plays (Nestor's voice, a call, the cues, the device code), 100
 by default, and is kept next to the token across restarts. The driver reads and changes it too,
 from hardware buttons for instance; an application tool named `volume` is refused:
 
@@ -231,11 +238,12 @@ nestor-satellite run --core https://nestor.example.org --room entree --camera /d
 nestor-satellite run --core http://nestor.local:8471 --room salon --wake-word "Nestor" \
   --wake-variants "Nester,Nestore" --wake-sensitivity 0.6  # until Nestor gives its word; --keywords-model <dir> for another model
 nestor-satellite run --core http://nestor.local:8471 --room bureau --enter-to-talk   # Enter talks, Enter cuts off
+nestor-satellite run --core http://nestor.local:8471 --room chambre --no-heard-cue   # silent while Nestor works
 ```
 
 Building needs Rust 1.95+ and a C compiler; the `voice` feature also needs `cmake`, and on Linux
 the `audio` feature ALSA (`apt install libasound2-dev pkg-config`). The recorded voice that says device
-codes is shared under CC BY 4.0, the chime under CC0: see [`voice/LICENSE`](voice/LICENSE).
+codes is shared under CC BY 4.0, the cues under CC0: see [`voice/LICENSE`](voice/LICENSE).
 
 ## Development
 

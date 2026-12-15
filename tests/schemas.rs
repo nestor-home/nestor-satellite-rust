@@ -18,8 +18,8 @@ use jsonschema::{Registry, Validator};
 use nestor_satellite::protocol::{IDENTIFY, PERSON_DETECTION};
 use nestor_satellite::wire;
 use nestor_satellite::{
-    Behavior, Capability, Device, Enrollment, EnrollmentMethod, Expression, Language, Manifest, PairingMethod, Risk,
-    Satellite, TokenStore, Tool, WakeBy, WakeEngine,
+    Behavior, Capability, Device, Enrollment, EnrollmentMethod, Expression, Language, Manifest, Meaning, PairingMethod,
+    Risk, Satellite, TokenStore, Tool, WakeBy, WakeEngine,
 };
 use serde_json::{Value, json};
 
@@ -68,6 +68,8 @@ fn the_sdk_knows_every_value_the_core_may_send() {
     let expressions: Vec<String> = Expression::ALL.iter().map(|e| e.as_str().to_owned()).collect();
     assert_eq!(behaviors, enum_of("intent.behavior.json", "behavior"));
     assert_eq!(expressions, enum_of("intent.expression.json", "expression"));
+    let meanings: Vec<String> = Meaning::ALL.iter().map(|m| m.as_str().to_owned()).collect();
+    assert_eq!(meanings, enum_of("intent.acknowledge.json", "meaning"));
     let woken_by: Vec<String> = WakeBy::ALL.iter().map(|b| b.as_str().to_owned()).collect();
     assert_eq!(woken_by, enum_of("observation.wake.json", "by"), "and the SDK sends each");
     let risks: Vec<&str> = Risk::ALL.iter().map(|r| r.as_str()).collect();
@@ -200,7 +202,9 @@ fn from_core() -> Vec<Value> {
         json!({"type": "intent.sleep", "id": "m-15", "at": at, "payload": {"reason": "ended"}}),
         json!({"type": "intent.tool.call", "id": "m-20", "at": at,
                "payload": {"call_id": "c-1", "name": "look_toward", "arguments": {"direction": "left"}}}),
-        json!({"type": "intent.acknowledge", "id": "m-21", "at": at, "payload": {}}),
+        json!({"type": "intent.acknowledge", "id": "m-21", "at": at, "payload": {"meaning": "heard"}}),
+        json!({"type": "intent.acknowledge", "id": "m-27", "at": at, "payload": {"meaning": "done"}}),
+        json!({"type": "intent.acknowledge", "id": "m-28", "at": at, "payload": {"meaning": "failed"}}),
         json!({"type": "intent.sleep", "id": "m-16", "at": at, "payload": {"reason": "no_speech"}}),
         json!({"type": "welcome", "id": "m-17", "at": at,
                "payload": {"device_id": "enceinte-salon", "room": "salon", "capabilities": ["audio.capture"],

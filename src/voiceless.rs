@@ -92,7 +92,7 @@ impl RecordedVoice {
         match *self {}
     }
 
-    pub(crate) fn acknowledge(&self) {
+    pub(crate) fn cue(&self, _meaning: crate::protocol::Meaning) {
         match *self {}
     }
 

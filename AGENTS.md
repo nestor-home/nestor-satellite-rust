@@ -69,7 +69,7 @@ src/
 │                 (20 ms frames) and Resampler (feature `voice`)
 ├── media.rs      Opus encode/decode, real-time pacing, WebRTC tracks (feature `voice`)
 ├── speech.rs     RecordedVoice: the device code and a few sentences said with the bundled clips (voice/),
-│                 and the chime of intent.acknowledge (feature `voice`)
+│                 and the cues of intent.acknowledge, one per meaning (feature `voice`)
 ├── devices.rs    Microphone / Speaker through cpal (feature `audio`)
 └── bin/nestor-satellite.rs   the CLI (feature `cli`): a speaker, or a text satellite in a terminal
 schemas/          JSON Schemas copied from the server (do not edit by hand)
@@ -114,8 +114,9 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    CC BY 4.0). Each piece of
    `pairing-code-spoken` between the digits has a clip: change that sentence only with new clips,
    then `cp -R ../nestor-satellite-python/src/nestor_satellite/voice/* voice/` and list new files in
-   `speech.rs` (`core-unreachable-spoken` is said whole, from one clip). `acknowledge.wav` (the chime,
-   CC0) is a sound, the same in every language (`sounds` in `index.json`). It needs the `voice` feature, and is declared (`device_code.speech`) only for a
+   `speech.rs` (`core-unreachable-spoken` is said whole, from one clip). `heard.wav`, `done.wav` and
+   `failed.wav` (the cues of `intent.acknowledge`, CC0) are sounds keyed by their meaning, the same in
+   every language (`sounds` in `index.json`). It needs the `voice` feature, and is declared (`device_code.speech`) only for a
    sink given (not `test_audio`) and no display nor driver `Voice`; it stops when pairing ends,
    however it ends.
 10. **Refused enrollment codes outlive the process.** The `TokenStore` file keeps their SHA-256
@@ -174,10 +175,12 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    sink once in `VoiceSetup::open`, so everything played goes through it, and is kept as `volume` in
    the token file (omitted at 100, kept when the token is forgotten).
 18. **`intent.acknowledge`** (`device.acknowledge`, declared by the SDK with a speaker or
-   `expression.emotion`, refused by hand otherwise) calls `Body::acknowledge` and, with a speaker
-   allowed `audio.playback`, plays the bundled chime, never over anything: skipped while the
-   recorded voice speaks or a call is open, otherwise written whole between two packets of the
-   core's voice (`media::play` takes the sink one
+   `expression.emotion`, refused by hand otherwise) carries a required `Meaning` (`heard`, `done`,
+   `failed`) and calls `Body::acknowledge(meaning)` for every one; with a speaker allowed
+   `audio.playback`, it plays the meaning's bundled cue when the meaning is in the builder's `cues`
+   (all by default; the CLI's `--no-heard-cue` leaves `heard` out). A cue cuts the cue before it,
+   never the recorded voice's words, plays nothing during a call, and is otherwise written whole
+   between two packets of the core's voice (`media::play` takes the sink one
    packet at a time; one writer at a time, no lock held for a whole track); it is acknowledged like every intent. `intent.sleep` takes any reason
    (`ended`, `no_speech`, or one a newer core adds) and does the same for each.
 
