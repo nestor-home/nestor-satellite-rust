@@ -125,7 +125,7 @@ impl Dispatcher {
                     Intent::Expression { expression, intensity } => self.body.expression(expression, intensity),
                     Intent::Beat => self.body.beat(),
                     Intent::Identify => self.body.identify(),
-                    Intent::Acknowledge => self.body.acknowledge(),
+                    Intent::Acknowledge(meaning) => self.body.acknowledge(meaning),
                     Intent::Text { text, last } => match &self.text {
                         Some(display) => display.show_text(&text, last),
                         None => debug!("intent.text without a text display: not shown"),
@@ -151,7 +151,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::protocol::{Behavior, Expression};
+    use crate::protocol::{Behavior, Expression, Meaning};
 
     #[derive(Default)]
     struct Recorder {
@@ -183,8 +183,8 @@ mod tests {
         fn identify(&self) {
             self.note("identify".into());
         }
-        fn acknowledge(&self) {
-            self.note("acknowledge".into());
+        fn acknowledge(&self, meaning: Meaning) {
+            self.note(format!("acknowledge {meaning}"));
         }
     }
 
@@ -216,7 +216,7 @@ mod tests {
             dispatcher.handle(&message("intent.beat", json!({}))),
             dispatcher.handle(&message("intent.identify", json!({}))),
             dispatcher.handle(&message("intent.text", json!({"text": "Je regarde.", "final": false}))),
-            dispatcher.handle(&message("intent.acknowledge", json!({}))),
+            dispatcher.handle(&message("intent.acknowledge", json!({"meaning": "heard"}))),
         ];
         for reply in replies {
             let ack = acked(reply);
@@ -236,7 +236,7 @@ mod tests {
                 "heartbeat",
                 "text Je regarde. false",
                 "heartbeat",
-                "acknowledge"
+                "acknowledge heard"
             ]
         );
     }

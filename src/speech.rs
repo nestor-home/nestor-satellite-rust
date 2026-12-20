@@ -1,6 +1,6 @@
 //! What the SDK says aloud by itself, offline, from short recorded clips played through the speaker:
 //! the device code (`device_code.speech`), a few sentences said whole (Nestor cannot be reached), and
-//! the chime of `intent.acknowledge` (`sounds` of the index, in every language).
+//! the cues of `intent.acknowledge`, one per [`Meaning`] (`sounds` of the index, in every language).
 //!
 //! The code's sentence is the catalogue's `pairing-code-spoken`. Formatted with a placeholder for the
 //! digits, it splits into pieces of text and digit slots: each piece of text, and each digit, has a
@@ -25,6 +25,7 @@ use crate::audio::{AudioSink, Resampler, frame_samples};
 #[cfg(test)]
 use crate::i18n::CORE_UNREACHABLE;
 use crate::i18n::{Language, SPOKEN_CODE};
+use crate::protocol::Meaning;
 
 /// Where the digits go, when the sentence is cut into clips.
 const SLOT: &str = "\u{0}";
@@ -59,9 +60,6 @@ pub(crate) enum Step {
     Sound(&'static str),
 }
 
-/// The chime of `intent.acknowledge`.
-pub(crate) const ACKNOWLEDGE: &str = "acknowledge";
-
 macro_rules! embedded {
     ($($path:literal),* $(,)?) => {
         &[$(($path, include_bytes!(concat!("../voice/", $path)).as_slice())),*]
@@ -70,7 +68,9 @@ macro_rules! embedded {
 
 /// Every clip of `voice/`, by its path in the index.
 const CLIPS: &[(&str, &[u8])] = embedded!(
-    "acknowledge.wav",
+    "done.wav",
+    "failed.wav",
+    "heard.wav",
     "en/0.wav",
     "en/1.wav",
     "en/2.wav",
@@ -216,6 +216,8 @@ pub(crate) struct RecordedVoice {
     current: Arc<AtomicU64>,
     /// The generation of the last code said (0: none).
     code: AtomicU64,
+    /// The generation of the last cue played (0: none).
+    cue: AtomicU64,
     task: StdMutex<Option<JoinHandle<()>>>,
 }
 
@@ -229,6 +231,7 @@ impl RecordedVoice {
             runtime,
             current: Arc::new(AtomicU64::new(0)),
             code: AtomicU64::new(0),
+            cue: AtomicU64::new(0),
             task: StdMutex::new(None),
         }
     }
@@ -248,11 +251,14 @@ impl RecordedVoice {
         }
     }
 
-    /// Play the chime of a quick action that succeeded, unless something is being said: the chime
-    /// never cuts it. Through the sink the core's voice is played into, between two of its packets.
-    pub(crate) fn acknowledge(&self) {
-        if let Some(index) = index().filter(|_| !self.speaking()) {
-            self.start(index, vec![Step::Sound(ACKNOWLEDGE)]);
+    /// Play the short cue of `meaning`, cutting the cue before it, unless words are being said: a
+    /// cue never cuts them. Through the sink the core's voice is played into, between two of its
+    /// packets.
+    pub(crate) fn cue(&self, meaning: Meaning) {
+        let words = || self.speaking() && self.current.load(Ordering::SeqCst) != self.cue.load(Ordering::SeqCst);
+        if let Some(index) = index().filter(|_| !words()) {
+            let generation = self.start(index, vec![Step::Sound(meaning.as_str())]);
+            self.cue.store(generation, Ordering::SeqCst);
         }
     }
 
@@ -479,27 +485,61 @@ mod tests {
         assert_eq!(on_disk, embedded);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_quick_action_is_acknowledged_with_a_short_chime() {
+    /// What `meaning`'s cue plays, alone.
+    async fn cue_of(meaning: Meaning) -> Vec<i16> {
         let recording = RecordingSink::new();
         let sink: Arc<Mutex<Box<dyn AudioSink>>> = Arc::new(Mutex::new(Box::new(recording.clone())));
         let speech = RecordedVoice::new(sink, Language::Fr);
-        speech.acknowledge();
+        speech.cue(meaning);
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let played = recording.played();
-        let seconds = played.len() as f64 / 48_000.0;
-        assert!((0.1..=0.3).contains(&seconds), "{seconds} s");
-        assert!(played.iter().any(|&sample| sample.unsigned_abs() > 1_000), "heard, not silence");
+        recording.played()
+    }
+
+    /// How many times a second the sound crosses zero: twice its pitch, for a plain note.
+    fn crossings_per_second(pcm: &[i16]) -> f64 {
+        let loud: Vec<i16> = pcm.iter().copied().filter(|sample| sample.unsigned_abs() > 300).collect();
+        let crossings = loud.windows(2).filter(|pair| (pair[0] < 0) != (pair[1] < 0)).count();
+        crossings as f64 / (loud.len() as f64 / 48_000.0)
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_chime_never_cuts_a_sentence_being_said() {
+    async fn each_meaning_has_its_own_short_cue_the_heard_one_soft_and_the_failed_one_low() {
+        let (heard, done, failed) =
+            (cue_of(Meaning::Heard).await, cue_of(Meaning::Done).await, cue_of(Meaning::Failed).await);
+        for (meaning, played) in [("heard", &heard), ("done", &done), ("failed", &failed)] {
+            let seconds = played.len() as f64 / 48_000.0;
+            assert!((0.1..=0.3).contains(&seconds), "{meaning}: {seconds} s");
+            assert!(played.iter().any(|&sample| sample.unsigned_abs() > 1_000), "{meaning}: heard, not silence");
+        }
+        let peak = |pcm: &[i16]| pcm.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0);
+        assert!(peak(&heard) * 3 < peak(&done) * 2, "heard is soft: {} against {}", peak(&heard), peak(&done));
+        let (low, high) = (crossings_per_second(&failed), crossings_per_second(&done));
+        assert!(low * 2.0 < high, "failed is low: {low} crossings a second against {high}");
+        assert!(heard != done && done != failed && failed != heard, "three different cues");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cue_cuts_the_cue_before_it() {
+        let recording = RecordingSink::new();
+        let sink: Arc<Mutex<Box<dyn AudioSink>>> = Arc::new(Mutex::new(Box::new(recording.clone())));
+        let speech = RecordedVoice::new(sink, Language::En);
+        speech.cue(Meaning::Heard);
+        speech.cue(Meaning::Failed);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let played = recording.played();
+        let failed = cue_of(Meaning::Failed).await;
+        assert_eq!(played[played.len() - failed.len()..], failed[..], "the failed cue whole, last");
+        assert!(played.len() < cue_of(Meaning::Heard).await.len() + failed.len(), "the heard cue cut");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_cue_never_cuts_a_sentence_being_said() {
         let recording = RecordingSink::new();
         let sink: Arc<Mutex<Box<dyn AudioSink>>> = Arc::new(Mutex::new(Box::new(recording.clone())));
         let speech = RecordedVoice::new(sink, Language::En);
         speech.say(CORE_UNREACHABLE);
         tokio::time::sleep(Duration::from_millis(300)).await;
-        speech.acknowledge();
+        speech.cue(Meaning::Failed);
         tokio::time::sleep(Duration::from_secs(10)).await;
         let said = recording.played().len();
         let alone = RecordingSink::new();

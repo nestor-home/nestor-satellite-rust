@@ -1,6 +1,6 @@
-//! The device's tools and quick acknowledgements, over a link to a fake core: each call answered
-//! once, the device engaged while a tool runs, a quick action acknowledged by the body and, with a
-//! speaker, a chime.
+//! The device's tools and acknowledgements, over a link to a fake core: each call answered once, the
+//! device engaged while a tool runs, each meaning of `intent.acknowledge` shown by the body and, with
+//! a speaker, played as its cue.
 #![allow(clippy::unwrap_used)] // test helpers fail loudly
 
 mod support;
@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nestor_satellite::{
-    ACKNOWLEDGE, Device, EXPRESSION, Error, IDENTIFY, Language, Manifest, Risk, Satellite, SatelliteBuilder, TOOLS,
-    TokenStore, Tool,
+    ACKNOWLEDGE, Device, EXPRESSION, Error, IDENTIFY, Language, Manifest, Meaning, Risk, Satellite, SatelliteBuilder,
+    TOOLS, TokenStore, Tool,
 };
 use serde_json::{Value, json};
 use support::{FakeCore, Outputs, envelope, tokens, wait_for};
@@ -135,33 +135,47 @@ fn a_device_that_can_show_a_quick_action_declares_it_and_no_other_may() {
     assert!(matches!(declares(&[ACKNOWLEDGE]), Err(Error::NotProvided(c)) if c == ACKNOWLEDGE), "not by hand");
 }
 
+/// `intent.acknowledge` saying `meaning`.
+fn acknowledge(id: &str, meaning: Meaning) -> Value {
+    envelope("intent.acknowledge", id, json!({ "meaning": meaning }))
+}
+
 #[tokio::test]
-async fn a_quick_action_is_acknowledged_by_the_body() {
-    let script = vec![envelope("intent.acknowledge", "i-1", json!({}))];
+async fn each_meaning_reaches_the_body() {
+    let script = vec![
+        acknowledge("i-1", Meaning::Heard),
+        acknowledge("i-2", Meaning::Done),
+        acknowledge("i-3", Meaning::Failed),
+    ];
     let (url, core) = FakeCore { script, ..Default::default() }.serve().await;
     let (_dir, tokens) = tokens();
     tokens.save(&url, "robot-salon", "nst1_p0").unwrap();
     let body = Outputs::default();
     let satellite = builder(&url, &tokens).body(body.clone()).build().unwrap();
-    satellite.run_until(wait_for(|| body.count("acknowledge") == 1)).await.unwrap();
-    wait_for(|| core.received_of("ack").len() == 1).await;
+    satellite.run_until(wait_for(|| body.count("acknowledge") == 3)).await.unwrap();
+    let shown: Vec<String> = body.noted().into_iter().filter(|n| n.starts_with("acknowledge")).collect();
+    assert_eq!(shown, ["acknowledge heard", "acknowledge done", "acknowledge failed"]);
+    wait_for(|| core.received_of("ack").len() == 3).await;
 }
 
-/// With a speaker, the chime of `intent.acknowledge`, and the built-in tool `volume`.
+/// With a speaker, the cue of each meaning of `intent.acknowledge`, and the built-in tool `volume`.
 #[cfg(feature = "voice")]
-mod chime {
+mod cues {
     use nestor_satellite::{AUDIO_PLAYBACK, RecordingSink, SilenceSource};
 
     use super::*;
 
-    async fn heard(withheld: Vec<&'static str>) -> usize {
-        let script = vec![envelope("intent.acknowledge", "i-1", json!({}))];
+    /// How many loud samples the speaker plays for `meaning`, with playback `withheld` or not, and
+    /// the cues of `cues` only.
+    async fn played(meaning: Meaning, withheld: Vec<&'static str>, cues: &[Meaning]) -> usize {
+        let script = vec![acknowledge("i-1", meaning)];
         let (url, core) = FakeCore { script, withheld, ..Default::default() }.serve().await;
         let (_dir, tokens) = tokens();
         tokens.save(&url, "robot-salon", "nst1_p0").unwrap();
         let speaker = RecordingSink::new();
         let body = Outputs::default();
-        let satellite = builder(&url, &tokens).body(body.clone()).sink(speaker.clone()).build().unwrap();
+        let satellite =
+            builder(&url, &tokens).body(body.clone()).sink(speaker.clone()).cues(cues.to_vec()).build().unwrap();
         let acknowledged = async {
             wait_for(|| core.received_of("ack").len() == 1).await;
             tokio::time::sleep(Duration::from_millis(400)).await;
@@ -180,13 +194,27 @@ mod chime {
     }
 
     #[tokio::test]
-    async fn a_speaker_plays_a_short_chime_only_when_it_may_play() {
-        assert!(heard(vec![]).await > 0, "the chime is heard");
-        assert_eq!(heard(vec![AUDIO_PLAYBACK]).await, 0, "playback not allowed: silence");
+    async fn a_speaker_plays_each_meaning_s_cue_only_when_it_may_play() {
+        for meaning in Meaning::ALL {
+            assert!(played(meaning, vec![], &Meaning::ALL).await > 0, "the cue of {meaning} is heard");
+        }
+        assert_eq!(
+            played(Meaning::Done, vec![AUDIO_PLAYBACK], &Meaning::ALL).await,
+            0,
+            "playback not allowed: silence"
+        );
     }
 
     #[tokio::test]
-    async fn no_chime_during_a_call() {
+    async fn only_the_chosen_cues_play_and_the_body_still_receives_every_meaning() {
+        let cues = [Meaning::Done, Meaning::Failed];
+        assert_eq!(played(Meaning::Heard, vec![], &cues).await, 0, "no cue when heard");
+        assert!(played(Meaning::Done, vec![], &cues).await > 0, "done still heard");
+        assert!(played(Meaning::Failed, vec![], &cues).await > 0, "failed still heard");
+    }
+
+    #[tokio::test]
+    async fn no_cue_during_a_call() {
         let core = FakeCore { media_hold: Duration::from_secs(30), ..Default::default() };
         let (url, core) = core.serve().await;
         let (_dir, tokens) = tokens();
@@ -207,12 +235,12 @@ mod chime {
                 json!({"session": "call", "video": false, "audio": true, "max_s": 60}),
             ));
             wait_for(|| core.media_offers().len() == 1).await;
-            core.send(envelope("intent.acknowledge", "i-1", json!({})));
+            core.send(acknowledge("i-1", Meaning::Failed));
             wait_for(|| body.count("acknowledge") == 1).await;
             tokio::time::sleep(Duration::from_millis(400)).await;
         };
         tokio::time::timeout(Duration::from_secs(10), satellite.run_until(calling)).await.unwrap().unwrap();
-        assert!(speaker.played().iter().all(|sample| sample.unsigned_abs() <= 1_000), "the call is not chimed over");
+        assert!(speaker.played().iter().all(|sample| sample.unsigned_abs() <= 1_000), "no cue over the call");
     }
 
     #[test]
@@ -258,11 +286,11 @@ mod chime {
         let answers = || -> Vec<Value> {
             core.received_of("observation.tool.result").iter().map(|m| m["payload"].clone()).collect()
         };
-        let chimed = |id: &'static str| {
+        let cued = |id: &'static str| {
             let (core, speaker) = (&core, &speaker);
             async move {
                 let before = speaker.played().len();
-                core.send(envelope("intent.acknowledge", id, json!({})));
+                core.send(acknowledge(id, Meaning::Done));
                 wait_for(|| speaker.played().len() > before + 4_800).await;
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 before
@@ -272,7 +300,7 @@ mod chime {
         let talking = async {
             wait_for(|| !core.linked().is_empty()).await;
             tokio::time::sleep(Duration::from_millis(100)).await;
-            loud = peak(&speaker, chimed("i-1").await);
+            loud = peak(&speaker, cued("i-1").await);
             for (id, arguments) in [
                 ("c-1", json!({"change": "up"})),
                 ("c-2", json!({"change": "set"})),
@@ -283,7 +311,7 @@ mod chime {
                 let answered = answers().len();
                 wait_for(|| answers().len() > answered).await;
             }
-            soft = peak(&speaker, chimed("i-2").await);
+            soft = peak(&speaker, cued("i-2").await);
         };
         tokio::time::timeout(Duration::from_secs(10), satellite.run_until(talking)).await.unwrap().unwrap();
         assert_eq!(
@@ -295,7 +323,7 @@ mod chime {
                 json!({"call_id": "c-4", "output": "The volume is now 30."}),
             ]
         );
-        assert!(loud > 1_000, "the chime is heard: {loud}");
+        assert!(loud > 1_000, "the cue is heard: {loud}");
         let ratio = f64::from(soft) / f64::from(loud);
         assert!((0.28..=0.32).contains(&ratio), "played at 30: {soft} against {loud}");
 

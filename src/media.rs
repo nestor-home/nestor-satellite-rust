@@ -131,7 +131,7 @@ pub(crate) async fn play(
 }
 
 /// Plays the core's Opus `packets` into the sink, taking it for one packet at a time: the device's
-/// own sounds (a chime) fit between two packets, never in the middle of one.
+/// own sounds (a cue) fit between two packets, never in the middle of one.
 async fn voice(packets: impl Stream<Item = Bytes>, sink: Arc<Mutex<Box<dyn AudioSink>>>, played: Played) -> Result<()> {
     let mut decoder = Decoder::new(sink.lock().await.sample_rate())?;
     let mut packets = std::pin::pin!(packets);
@@ -152,11 +152,12 @@ mod tests {
     use super::*;
     use crate::audio::RecordingSink;
     use crate::i18n::Language;
+    use crate::protocol::Meaning;
     use crate::speech::RecordedVoice;
 
     #[tokio::test(start_paused = true)]
-    async fn the_chime_is_heard_between_the_core_s_packets_and_the_voice_goes_on() {
-        // The core speaks a second of silence, a packet every 20 ms; a chime is asked halfway.
+    async fn a_cue_is_heard_between_the_core_s_packets_and_the_voice_goes_on() {
+        // The core speaks a second of silence, a packet every 20 ms; a cue is asked halfway.
         let mut encoder = Encoder::new(48_000).unwrap();
         let packets: Vec<Bytes> = (0..50).flat_map(|_| encoder.push(vec![0; 960]).unwrap()).collect();
         let core = futures_util::stream::iter(packets).then(|packet| async move {
@@ -168,18 +169,18 @@ mod tests {
         let speech = RecordedVoice::new(sink.clone(), Language::En);
         let link = tokio::spawn(voice(core, sink, Arc::new(|_: &[i16]| {})));
         tokio::time::sleep(Duration::from_millis(500)).await;
-        speech.acknowledge();
+        speech.cue(Meaning::Done);
         link.await.unwrap().unwrap();
         tokio::time::sleep(Duration::from_secs(1)).await;
         let played = recording.played();
         let voice = 50 * 960;
-        let chime = played.len() - voice;
-        assert!(chime > 4_800, "the chime is heard whole: {chime} samples");
+        let cue = played.len() - voice;
+        assert!(cue > 4_800, "the cue is heard whole: {cue} samples");
         let loud = |sample: &i16| sample.unsigned_abs() > 1_000;
         let first = played.iter().position(loud).unwrap();
         let last = played.iter().rposition(loud).unwrap();
         assert!(first < voice - 960 * 10, "while the core speaks, not after: sample {first} of {voice}");
-        assert!(last - first < chime, "the chime whole, no packet of the core inside it");
+        assert!(last - first < cue, "the cue whole, no packet of the core inside it");
     }
 
     #[test]

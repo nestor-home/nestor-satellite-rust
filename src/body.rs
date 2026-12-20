@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::protocol::{Behavior, Expression};
+use crate::protocol::{Behavior, Expression, Meaning};
 
 /// What occupies the device now ([`Body::engaged`]): the SDK keeps track of each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -78,9 +78,12 @@ pub trait Body: Send + Sync + 'static {
     /// [`Observer::engaged`](crate::Observer::engaged).
     fn engaged(&self, _uses: &BTreeSet<Use>) {}
 
-    /// A quick action the person asked for succeeded (`intent.acknowledge`): show it briefly (a nod,
-    /// a blink), say nothing. With a speaker, the SDK also plays a short chime.
-    fn acknowledge(&self) {}
+    /// What the core says of a turn (`intent.acknowledge`), to show briefly and say nothing of:
+    /// [`Meaning::Heard`] it is at work on it (a tilt of the head, a light that breathes; again while
+    /// the answer is slow), [`Meaning::Done`] a quick action was done (a nod, a blink),
+    /// [`Meaning::Failed`] it could not answer (a shake of the head). With a speaker, the SDK also
+    /// plays the meaning's short cue. By default nothing.
+    fn acknowledge(&self, _meaning: Meaning) {}
 }
 
 /// A body that does nothing: a speaker without lights or motors.
