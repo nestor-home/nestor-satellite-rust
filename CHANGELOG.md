@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.12.0](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.11.3...v0.12.0) (2026-12-20)
+
+
+### ⚠ BREAKING CHANGES
+
+* acknowledgements carry their meaning ([#98](https://github.com/nestor-home/nestor-satellite-rust/issues/98))
+
+### Features
+
+* acknowledgements carry their meaning ([#98](https://github.com/nestor-home/nestor-satellite-rust/issues/98)) ([3a69fcc](https://github.com/nestor-home/nestor-satellite-rust/commit/3a69fcc44251958e8768cd7f14815953bfa00503))
+
 ## [0.11.3](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.11.2...v0.11.3) (2026-12-20)
 
 
