@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.3](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.11.2...v0.11.3) (2026-12-20)
+
+
+### Bug Fixes
+
+* **deps:** update rust crate jsonschema to 0.67.0 ([#106](https://github.com/nestor-home/nestor-satellite-rust/issues/106)) ([b9f379b](https://github.com/nestor-home/nestor-satellite-rust/commit/b9f379bffdd350c3cf61708bf42f74f7a9abf134))
+
 ## [0.11.2](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.11.1...v0.11.2) (2026-12-14)
 
 
