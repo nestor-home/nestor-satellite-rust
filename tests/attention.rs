@@ -47,19 +47,20 @@ async fn each_wake_starts_at_a_glance_and_the_conversation_asked_for_lasts_until
         core.send(envelope("intent.attention", "a-2", json!({"attention": "conversation"})));
         wait_for(|| acked("a-2")).await; // asleep: it no longer applies
         assert!(observer.wake().unwrap());
+        wait_for(|| observer.engaged().contains(&Use::Voice)).await;
+        let shown: Vec<String> =
+            body.noted().into_iter().filter(|n| n.starts_with("attention") || n.starts_with("engaged")).collect();
+        assert_eq!(
+            shown,
+            [
+                "attention glance",
+                "engaged [voice]",
+                "attention conversation",
+                "engaged []",
+                "attention glance",
+                "engaged [voice]"
+            ]
+        );
     };
     tokio::time::timeout(Duration::from_secs(20), satellite.run_until(talking)).await.unwrap().unwrap();
-    let shown: Vec<String> =
-        body.noted().into_iter().filter(|n| n.starts_with("attention") || n.starts_with("engaged")).collect();
-    assert_eq!(
-        shown,
-        [
-            "attention glance",
-            "engaged [voice]",
-            "attention conversation",
-            "engaged []",
-            "attention glance",
-            "engaged [voice]"
-        ]
-    );
 }
