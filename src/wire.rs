@@ -896,12 +896,6 @@ mod tests {
                 Message::Intent(Intent::Acknowledge(meaning))
             );
         }
-        for attention in Attention::ALL {
-            assert_eq!(
-                nestor(&message(INTENT_ATTENTION, json!({"attention": attention}))).message,
-                Message::Intent(Intent::Attention(attention))
-            );
-        }
         assert_eq!(
             nestor(&message(INTENT_TEXT, json!({"text": "Il fait 21 °C."}))).message,
             Message::Intent(Intent::Text { text: "Il fait 21 °C.".into(), last: true }),

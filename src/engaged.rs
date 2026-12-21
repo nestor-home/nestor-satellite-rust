@@ -69,16 +69,17 @@ impl Engagement {
     /// The voice awake or asleep, as the microphone's `turn` (counted by the gate, each change one
     /// more) left it: a turn older than one applied already is dropped, so the set follows the
     /// microphone whatever order two threads tell it in. Every wake starts at a glance, told to the
-    /// body before the voice engages it.
+    /// body before the voice engages it, even when the sleep before it was dropped as late.
     pub(crate) fn voice(&self, awake: bool, turn: u64) {
         let mut state = self.state();
         if turn <= state.voice_turn {
             return;
         }
+        let woke = awake && (state.attention.is_none() || turn > state.voice_turn + 1);
         state.voice_turn = turn;
         if !awake {
             state.attention = None;
-        } else if state.attention.is_none() {
+        } else if woke {
             state.attention = Some(Attention::Glance);
             state.untold.push_back(Told::Attention(Attention::Glance));
         }
@@ -108,13 +109,12 @@ impl Engagement {
         if *count == 0 {
             state.held.remove(&of);
         }
-        if state.held.contains_key(&of) == before {
-            return;
+        if state.held.contains_key(&of) != before {
+            self.rest.send_replace(state.held.is_empty());
+            let set = state.held.keys().copied().collect();
+            state.untold.push_back(Told::Uses(set));
         }
-        self.rest.send_replace(state.held.is_empty());
-        let set = state.held.keys().copied().collect();
-        state.untold.push_back(Told::Uses(set));
-        self.tell(state);
+        self.tell(state); // a glance may wait without a new set: a wake whose sleep came late
     }
 
     /// Tell the body what it has yet to hear, in order, with no lock held: the body may ask what
@@ -215,8 +215,11 @@ pub(crate) mod tests {
         engagement.voice(false, 2);
         engagement.attend(Attention::Conversation);
         engagement.voice(true, 3);
+        engagement.attend(Attention::Conversation);
+        engagement.voice(true, 5); // woke again before the sleep of turn 4 was told
+        engagement.voice(false, 4); // late: dropped
         let heard = body.0.lock().unwrap().clone();
-        assert_eq!(heard, ["glance", "[voice]", "conversation", "[]", "glance", "[voice]"]);
+        assert_eq!(heard, ["glance", "[voice]", "conversation", "[]", "glance", "[voice]", "conversation", "glance"]);
     }
 
     #[test]

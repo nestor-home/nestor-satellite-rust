@@ -18,6 +18,9 @@ use axum::{Json, Router};
 use nestor_satellite::{Body, Display, TextDisplay, TokenStore, Voice};
 use serde_json::{Value, json};
 
+#[cfg(feature = "voice")]
+pub mod answerer;
+
 /// What the fake core does with enrollment codes.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Codes {
@@ -391,6 +394,10 @@ impl Body for Outputs {
 
     fn acknowledge(&self, meaning: nestor_satellite::Meaning) {
         self.note(format!("acknowledge {meaning}"));
+    }
+
+    fn attention(&self, attention: nestor_satellite::Attention) {
+        self.note(format!("attention {attention}"));
     }
 }
 
