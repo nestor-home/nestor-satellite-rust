@@ -118,7 +118,7 @@ impl Engagement {
     }
 
     /// Tell the body what it has yet to hear, in order, with no lock held: the body may ask what
-    /// occupies the device, or occupy it, from [`Body::engaged`].
+    /// occupies the device, or occupy it, from [`Body::engaged`] or [`Body::attention`].
     fn tell<'a>(&'a self, mut state: MutexGuard<'a, State>) {
         if std::mem::replace(&mut state.telling, true) {
             return;

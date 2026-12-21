@@ -145,10 +145,9 @@ What occupies the device is told to the body as one set, each time it changes:
 `Body::engaged(&BTreeSet<Use>)`, with `Use::Voice` (awake), `Call`, `Live` (filmed for a person; a video call is both),
 `Snapshot` (a picture being taken) and `Tool` (a tool running). A robot raises its head while the
 set is not empty and lowers it once it is; `observer.engaged()` reads it from anywhere.
-`Body::attention(Attention)` says how far to turn to the person while awake: `Glance` on every wake,
-just before `Use::Voice` (a light, quick sign: one request, then back to sleep), then `Conversation`
-when Nestor says the exchange goes on (`intent.attention`: head up, following the person). Sleep
-ends it, when `Use::Voice` leaves the set.
+`Body::attention(Attention)` says how far to turn to the person while awake: `Glance` on every wake
+(a quick sign), then `Conversation` when Nestor says the exchange goes on (head up, following the
+person), until sleep.
 
 Nestor tells the device what it makes of a turn without words, with `intent.acknowledge` and a
 `Meaning`: `Heard` (it heard the person and is at work on it; again while the answer is slow),
