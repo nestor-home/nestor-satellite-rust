@@ -365,6 +365,7 @@ impl Satellite {
                             }
                             Outcome::Attention { reply, attention } => {
                                 let _ = attention;
+                                self.shared.engagement.attend(protocol::Attention::Glance);
                                 Some(reply)
                             }
                             Outcome::Wake { reply, wake } => {
