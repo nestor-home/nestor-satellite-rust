@@ -363,6 +363,10 @@ impl Satellite {
                                 self.listen_for(session, token, setting);
                                 Some(reply)
                             }
+                            Outcome::Attention { reply, attention } => {
+                                self.shared.engagement.attend(attention);
+                                Some(reply)
+                            }
                             Outcome::Wake { reply, wake } => {
                                 match self.shared.gate() {
                                     Some(gate) => gate.handle(wake),

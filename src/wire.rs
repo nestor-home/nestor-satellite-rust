@@ -4,7 +4,7 @@
 //! `observation.wake.cancelled`, `observation.wake_word` and `observation.tool.result` included),
 //! typed text, `update.status` and `media.snapshot`; the core sends `welcome` and `intent.*`
 //! (`intent.media.*`, `intent.listen`, `intent.sleep`, `intent.wake_word`, `intent.tool.call`,
-//! `intent.acknowledge` and `intent.ice` included).
+//! `intent.acknowledge`, `intent.attention` and `intent.ice` included).
 //! Decoding is as strict as the server's: exactly the four envelope keys,
 //! an id of 1 to 64 characters, an ISO 8601 time, and a payload without unknown fields. A message
 //! *type* this SDK does not know is not an error, though ([`Message::Unknown`]): a newer core does
@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::protocol::{Behavior, Expression, Manifest, Meaning, ProtocolError, WakeBy, WakeEngine};
+use crate::protocol::{Attention, Behavior, Expression, Manifest, Meaning, ProtocolError, WakeBy, WakeEngine};
 
 /// `hello`: the first message of a link, the device's manifest and its token.
 pub const HELLO: &str = "hello";
@@ -72,6 +72,8 @@ pub const INTENT_WAKE_WORD: &str = "intent.wake_word";
 pub const INTENT_TOOL_CALL: &str = "intent.tool.call";
 /// `intent.acknowledge`: what the core says of a turn (heard, done, failed); show it briefly, say nothing.
 pub const INTENT_ACKNOWLEDGE: &str = "intent.acknowledge";
+/// `intent.attention`: how far the awake device turns to the person (glance, conversation).
+pub const INTENT_ATTENTION: &str = "intent.attention";
 /// `intent.ice`: the STUN and TURN servers to connect with from now on (R1).
 pub const INTENT_ICE: &str = "intent.ice";
 
@@ -470,6 +472,8 @@ pub enum Intent {
     ToolCall(ToolCall),
     /// What the core says of a turn: show it briefly (a cue, a nod, a short tone), say nothing.
     Acknowledge(Meaning),
+    /// How far the awake device turns to the person: the core asks for the conversation.
+    Attention(Attention),
     /// The STUN and TURN servers every new WebRTC connection uses from now on (R1), replacing
     /// those of `welcome` or the previous `intent.ice`; the voice reconnects through them once
     /// nothing occupies the device, an open session keeps its own.
@@ -494,8 +498,9 @@ pub enum WakeIntent {
     /// Listen for the answer to what the core just said aloud (`intent.listen`): taken only right
     /// after its voice played (W5).
     Listen,
-    /// Back to sleep (`intent.sleep`), whatever the reason the core gives (the conversation ended,
-    /// or nothing was said to the assistant): the device does the same for every one.
+    /// Back to sleep (`intent.sleep`), whatever the reason the core gives (the conversation ended, a
+    /// quick action was done, or nothing was said to the assistant): the device does the same for
+    /// every one.
     Sleep,
 }
 
@@ -678,6 +683,10 @@ pub fn decode(data: Value) -> Result<Received, ProtocolError> {
             let p: AcknowledgePayload = payload_of(&message_type, payload)?;
             Message::Intent(Intent::Acknowledge(p.meaning))
         }
+        INTENT_ATTENTION => {
+            let p: AttentionPayload = payload_of(&message_type, payload)?;
+            Message::Intent(Intent::Attention(p.attention))
+        }
         INTENT_ICE => {
             let p: IcePayload = payload_of(&message_type, payload)?;
             checked_ice(&p.servers, &message_type)?;
@@ -722,6 +731,12 @@ struct UpdatePayload {
 #[serde(deny_unknown_fields)]
 struct AcknowledgePayload {
     meaning: Meaning,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AttentionPayload {
+    attention: Attention,
 }
 
 #[derive(Deserialize)]
@@ -881,6 +896,12 @@ mod tests {
                 Message::Intent(Intent::Acknowledge(meaning))
             );
         }
+        for attention in Attention::ALL {
+            assert_eq!(
+                nestor(&message(INTENT_ATTENTION, json!({"attention": attention}))).message,
+                Message::Intent(Intent::Attention(attention))
+            );
+        }
         assert_eq!(
             nestor(&message(INTENT_TEXT, json!({"text": "Il fait 21 °C."}))).message,
             Message::Intent(Intent::Text { text: "Il fait 21 °C.".into(), last: true }),
@@ -955,6 +976,8 @@ mod tests {
             message(INTENT_MEDIA_SNAPSHOT, json!({"size": 1})),
             message(INTENT_LISTEN, json!({"seconds": 5})),
             message(INTENT_SLEEP, json!({})),
+            message(INTENT_ATTENTION, json!({})),
+            message(INTENT_ATTENTION, json!({"attention": "stare"})),
             message(INTENT_SLEEP, json!({"reason": "ended", "extra": 1})),
             message(INTENT_TOOL_CALL, json!({"call_id": "c", "name": "nod"})),
             message(INTENT_TOOL_CALL, json!({"call_id": "", "name": "nod", "arguments": {}})),

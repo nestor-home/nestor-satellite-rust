@@ -164,6 +164,36 @@ impl Meaning {
     }
 }
 
+/// How far the device turns to the person while awake (`intent.attention`): every wake starts at a
+/// glance, and the core asks for the conversation when the exchange goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Attention {
+    /// A light, quick sign: it woke for one request and may sleep again at once.
+    Glance,
+    /// Full attention: head up, following the person.
+    Conversation,
+}
+
+impl Attention {
+    /// Every level, in the schema's order.
+    pub const ALL: [Self; 2] = [Self::Glance, Self::Conversation];
+
+    /// The wire name (`"glance"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Glance => "glance",
+            Self::Conversation => "conversation",
+        }
+    }
+}
+
+impl fmt::Display for Attention {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// What woke the device (`observation.wake`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

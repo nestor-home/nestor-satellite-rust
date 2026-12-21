@@ -45,7 +45,7 @@ src/
 ├── dispatch.rs   Dispatcher: one link message → Body or TextDisplay call + ack (transport-agnostic)
 ├── body.rs       Body: what a driver implements to carry out intents (no-op defaults), Use
 ├── engaged.rs    Engagement: what occupies the device (voice, call, live, snapshot, tool), told to
-│                 Body::engaged as one set each time it changes
+│                 Body::engaged as one set each time it changes, and Body::attention
 ├── tools.rs      Tool, Risk, ToolSpec, Tools: the device's tools (device.tools), each call answered once
 ├── volume.rs     Volume: the speaker's level, a gain on all it plays, kept with the token; the built-in
 │                 tool `volume` (feature `voice`)
@@ -162,7 +162,9 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    changes (`Body::engaged`), whatever the driver does. Each use is held while it lasts and released
    when it ends or its task is aborted (the link closed). The body is told in order with no lock
    held (it may read or change the set from `Body::engaged`); the voice follows the gate's last
-   turn, whatever order two threads report it in.
+   turn, whatever order two threads report it in. In the same order, `Body::attention` hears
+   `Glance` just before each wake's `Use::Voice`, and `Conversation` on `intent.attention` while
+   awake (asleep, it is ignored).
 17. **Tools answer once** (`tools.rs`): every `intent.tool.call` gets one
    `observation.tool.result`, `output` cut to 8,000 characters or `error` cut to 500 (tools not
    allowed, an unknown tool, arguments the tool's own JSON Schema refuses, the handler's error or
@@ -182,7 +184,7 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    never the recorded voice's words, plays nothing during a call, and is otherwise written whole
    between two packets of the core's voice (`media::play` takes the sink one
    packet at a time; one writer at a time, no lock held for a whole track); it is acknowledged like every intent. `intent.sleep` takes any reason
-   (`ended`, `no_speech`, or one a newer core adds) and does the same for each.
+   (`ended`, `no_speech`, `done`, or one a newer core adds) and does the same for each.
 
 19. **Only the core names ICE servers** (R1, `voice.rs`): every new peer connection, the voice's and
    each session's, uses exactly the servers of `welcome.ice`, then of each `intent.ice`, with their

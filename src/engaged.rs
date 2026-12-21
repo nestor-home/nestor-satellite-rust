@@ -1,6 +1,7 @@
 //! What occupies the device ([`Use`]): the voice awake, a call, a live view, a picture being taken,
 //! a tool running. Each is held while it lasts; the body hears the whole set every time it changes
-//! ([`Body::engaged`]).
+//! ([`Body::engaged`]), and, while the voice is awake, how far to turn to the person
+//! ([`Body::attention`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -8,6 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::watch;
 
 use crate::body::{Body, NoBody, Use};
+use crate::protocol::Attention;
 
 /// The uses of the device, counted (two pictures, three tools at once).
 pub(crate) struct Engagement {
@@ -22,10 +24,18 @@ struct State {
     held: BTreeMap<Use, usize>,
     /// The turn of the voice last applied: an older one arrives late and is dropped.
     voice_turn: u64,
-    /// The sets the body has yet to hear, in order.
-    untold: VecDeque<BTreeSet<Use>>,
+    /// Awake, how far the device turns to the person; `None` asleep.
+    attention: Option<Attention>,
+    /// What the body has yet to hear, in order.
+    untold: VecDeque<Told>,
     /// A caller is telling the body: it tells what others add too.
     telling: bool,
+}
+
+/// What the body hears.
+enum Told {
+    Uses(BTreeSet<Use>),
+    Attention(Attention),
 }
 
 impl Default for Engagement {
@@ -58,22 +68,39 @@ impl Engagement {
 
     /// The voice awake or asleep, as the microphone's `turn` (counted by the gate, each change one
     /// more) left it: a turn older than one applied already is dropped, so the set follows the
-    /// microphone whatever order two threads tell it in.
+    /// microphone whatever order two threads tell it in. Every wake starts at a glance, told to the
+    /// body before the voice engages it.
     pub(crate) fn voice(&self, awake: bool, turn: u64) {
         let mut state = self.state();
         if turn <= state.voice_turn {
             return;
         }
         state.voice_turn = turn;
+        if !awake {
+            state.attention = None;
+        } else if state.attention.is_none() {
+            state.attention = Some(Attention::Glance);
+            state.untold.push_back(Told::Attention(Attention::Glance));
+        }
         self.apply(state, Use::Voice, |count| *count = usize::from(awake));
+    }
+
+    /// `intent.attention`: told to the body when it changes while awake; asleep, it no longer applies.
+    pub(crate) fn attend(&self, attention: Attention) {
+        let mut state = self.state();
+        if state.attention.is_none_or(|now| now == attention) {
+            return;
+        }
+        state.attention = Some(attention);
+        state.untold.push_back(Told::Attention(attention));
+        self.tell(state);
     }
 
     fn change(&self, of: Use, how: impl FnOnce(&mut usize)) {
         self.apply(self.state(), of, how);
     }
 
-    /// Change `of`, then tell the body each new set in order, with no lock held: the body may ask
-    /// what occupies the device, or occupy it, from [`Body::engaged`].
+    /// Change `of`, then tell the body the new set.
     fn apply<'a>(&'a self, mut state: MutexGuard<'a, State>, of: Use, how: impl FnOnce(&mut usize)) {
         let before = state.held.contains_key(&of);
         let count = state.held.entry(of).or_default();
@@ -86,17 +113,26 @@ impl Engagement {
         }
         self.rest.send_replace(state.held.is_empty());
         let set = state.held.keys().copied().collect();
-        state.untold.push_back(set);
+        state.untold.push_back(Told::Uses(set));
+        self.tell(state);
+    }
+
+    /// Tell the body what it has yet to hear, in order, with no lock held: the body may ask what
+    /// occupies the device, or occupy it, from [`Body::engaged`].
+    fn tell<'a>(&'a self, mut state: MutexGuard<'a, State>) {
         if std::mem::replace(&mut state.telling, true) {
             return;
         }
         loop {
-            let Some(set) = state.untold.pop_front() else {
+            let Some(told) = state.untold.pop_front() else {
                 state.telling = false;
                 return;
             };
             drop(state);
-            self.body.engaged(&set);
+            match told {
+                Told::Uses(set) => self.body.engaged(&set),
+                Told::Attention(attention) => self.body.attention(attention),
+            }
             state = self.state();
         }
     }
@@ -151,6 +187,36 @@ pub(crate) mod tests {
         engagement.voice(false, 3);
         drop(second);
         assert_eq!(body.sets(), [vec![Use::Voice], vec![Use::Voice, Use::Tool], vec![Use::Tool], vec![]]);
+    }
+
+    /// Every set and attention the body heard, in order.
+    #[derive(Default)]
+    struct Attentive(Mutex<Vec<String>>);
+
+    impl Body for Attentive {
+        fn engaged(&self, uses: &BTreeSet<Use>) {
+            let uses: Vec<&str> = uses.iter().map(|u| u.as_str()).collect();
+            self.0.lock().unwrap().push(format!("[{}]", uses.join(" ")));
+        }
+
+        fn attention(&self, attention: Attention) {
+            self.0.lock().unwrap().push(attention.to_string());
+        }
+    }
+
+    #[test]
+    fn each_wake_starts_at_a_glance_and_the_conversation_asked_for_lasts_until_sleep() {
+        let body = Arc::new(Attentive::default());
+        let engagement = Engagement::new(body.clone());
+        engagement.attend(Attention::Conversation); // asleep: it no longer applies
+        engagement.voice(true, 1);
+        engagement.attend(Attention::Conversation);
+        engagement.attend(Attention::Conversation); // already: nothing more
+        engagement.voice(false, 2);
+        engagement.attend(Attention::Conversation);
+        engagement.voice(true, 3);
+        let heard = body.0.lock().unwrap().clone();
+        assert_eq!(heard, ["glance", "[voice]", "conversation", "[]", "glance", "[voice]"]);
     }
 
     #[test]

@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://nestorhome.dev/schemas/satellite/1/intent.attention.json",
+  "title": "How far the device turns to the person since its wake: a wake always starts at `glance` (a light, quick sign: woke for one request, ready to sleep again); `conversation`, sent at most once per wake when the exchange goes on, asks for full attention (head up, following the person). Sleep ends it. Sent only to a device allowed `audio.capture`.",
+  "x-protocol": "nestor.satellite/1",
+  "x-direction": "to_satellite",
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "intent.attention"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "attention": {
+          "enum": [
+            "glance",
+            "conversation"
+          ]
+        }
+      },
+      "required": [
+        "attention"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "type",
+    "id",
+    "at",
+    "payload"
+  ],
+  "additionalProperties": false
+}

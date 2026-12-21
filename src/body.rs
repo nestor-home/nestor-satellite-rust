@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::protocol::{Behavior, Expression, Meaning};
+use crate::protocol::{Attention, Behavior, Expression, Meaning};
 
 /// What occupies the device now ([`Body::engaged`]): the SDK keeps track of each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -84,6 +84,13 @@ pub trait Body: Send + Sync + 'static {
     /// [`Meaning::Failed`] it could not answer (a shake of the head). With a speaker, the SDK also
     /// plays the meaning's short cue. By default nothing.
     fn acknowledge(&self, _meaning: Meaning) {}
+
+    /// How far to turn to the person while awake: [`Attention::Glance`] as it wakes, just before
+    /// [`Body::engaged`] holds [`Use::Voice`] (a light, quick sign: it woke for one request and may
+    /// sleep again at once), then [`Attention::Conversation`] when the exchange goes on (full
+    /// attention: head up, following the person). Sleep ends it, through [`Body::engaged`]; the next
+    /// wake starts at a glance again. By default nothing: the body shows [`Use::Voice`] alone.
+    fn attention(&self, _attention: Attention) {}
 }
 
 /// A body that does nothing: a speaker without lights or motors.
