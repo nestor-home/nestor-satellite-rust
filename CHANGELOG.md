@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.14.0](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.13.0...v0.14.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* drop the heard acknowledgement and its sound ([#115](https://github.com/nestor-home/nestor-satellite-rust/issues/115))
+
+### Features
+
+* drop the heard acknowledgement and its sound ([#115](https://github.com/nestor-home/nestor-satellite-rust/issues/115)) ([ba67d2b](https://github.com/nestor-home/nestor-satellite-rust/commit/ba67d2b15256aeddff79617b78d97f2fe4047ad3))
+
 ## [0.13.0](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.12.0...v0.13.0) (2026-12-22)
 
 
