@@ -16,7 +16,7 @@ fn run(args: &[&str]) -> (bool, String) {
 
 #[test]
 fn the_options_that_cannot_go_together_are_refused_before_anything_runs() {
-    let cases: [(&[&str], &str); 9] = [
+    let cases: [(&[&str], &str); 7] = [
         (&["--test-audio", "--wake-word", "Nestor"], "--test-audio"),
         (&["--wake-variants", "Nester"], "--wake-word"),
         (&["--wake-sensitivity", "0.7"], "--wake-word"),
@@ -24,8 +24,6 @@ fn the_options_that_cannot_go_together_are_refused_before_anything_runs() {
         (&["--wake-word", &"n".repeat(65)], "1 to 64"),
         (&["--test-audio", "--keywords-model", "kws/"], "--test-audio"),
         (&["--text-only", "--keywords-model", "kws/"], "--text-only"),
-        (&["--text-only", "--no-heard-cue"], "--text-only"),
-        (&["--test-audio", "--no-heard-cue"], "--test-audio"),
     ];
     for (args, named) in cases {
         let (ran, said) = run(args);

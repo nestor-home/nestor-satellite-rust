@@ -224,7 +224,7 @@ mod tests {
             dispatcher.handle(&message("intent.beat", json!({}))),
             dispatcher.handle(&message("intent.identify", json!({}))),
             dispatcher.handle(&message("intent.text", json!({"text": "Je regarde.", "final": false}))),
-            dispatcher.handle(&message("intent.acknowledge", json!({"meaning": "heard"}))),
+            dispatcher.handle(&message("intent.acknowledge", json!({"meaning": "done"}))),
         ];
         for reply in replies {
             let ack = acked(reply);
@@ -244,7 +244,7 @@ mod tests {
                 "heartbeat",
                 "text Je regarde. false",
                 "heartbeat",
-                "acknowledge heard"
+                "acknowledge done"
             ]
         );
     }

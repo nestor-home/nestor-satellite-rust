@@ -70,7 +70,6 @@ macro_rules! embedded {
 const CLIPS: &[(&str, &[u8])] = embedded!(
     "done.wav",
     "failed.wav",
-    "heard.wav",
     "en/0.wav",
     "en/1.wav",
     "en/2.wav",
@@ -503,19 +502,16 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn each_meaning_has_its_own_short_cue_the_heard_one_soft_and_the_failed_one_low() {
-        let (heard, done, failed) =
-            (cue_of(Meaning::Heard).await, cue_of(Meaning::Done).await, cue_of(Meaning::Failed).await);
-        for (meaning, played) in [("heard", &heard), ("done", &done), ("failed", &failed)] {
+    async fn each_meaning_has_its_own_short_cue_the_failed_one_low() {
+        let (done, failed) = (cue_of(Meaning::Done).await, cue_of(Meaning::Failed).await);
+        for (meaning, played) in [("done", &done), ("failed", &failed)] {
             let seconds = played.len() as f64 / 48_000.0;
             assert!((0.1..=0.3).contains(&seconds), "{meaning}: {seconds} s");
             assert!(played.iter().any(|&sample| sample.unsigned_abs() > 1_000), "{meaning}: heard, not silence");
         }
-        let peak = |pcm: &[i16]| pcm.iter().map(|sample| sample.unsigned_abs()).max().unwrap_or(0);
-        assert!(peak(&heard) * 3 < peak(&done) * 2, "heard is soft: {} against {}", peak(&heard), peak(&done));
         let (low, high) = (crossings_per_second(&failed), crossings_per_second(&done));
         assert!(low * 2.0 < high, "failed is low: {low} crossings a second against {high}");
-        assert!(heard != done && done != failed && failed != heard, "three different cues");
+        assert!(done != failed, "two different cues");
     }
 
     #[tokio::test(start_paused = true)]
@@ -523,13 +519,13 @@ mod tests {
         let recording = RecordingSink::new();
         let sink: Arc<Mutex<Box<dyn AudioSink>>> = Arc::new(Mutex::new(Box::new(recording.clone())));
         let speech = RecordedVoice::new(sink, Language::En);
-        speech.cue(Meaning::Heard);
+        speech.cue(Meaning::Done);
         speech.cue(Meaning::Failed);
         tokio::time::sleep(Duration::from_secs(2)).await;
         let played = recording.played();
         let failed = cue_of(Meaning::Failed).await;
         assert_eq!(played[played.len() - failed.len()..], failed[..], "the failed cue whole, last");
-        assert!(played.len() < cue_of(Meaning::Heard).await.len() + failed.len(), "the heard cue cut");
+        assert!(played.len() < cue_of(Meaning::Done).await.len() + failed.len(), "the done cue cut");
     }
 
     #[tokio::test(start_paused = true)]
