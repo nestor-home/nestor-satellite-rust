@@ -695,7 +695,7 @@ impl SatelliteBuilder {
     /// else by keyword spotting; the satellite reports which in `observation.wake_word`. Without
     /// engines, only [`Observer::wake`] (a button, a touch) wakes it, or the core right after a
     /// question it asked aloud. `nestor_satellite::detectors::KeywordEngine` (feature `wake`) spots
-    /// any word.
+    /// any word. Needs a [`vad`](Self::vad) ([`Error::NoVoiceActivity`]).
     #[cfg(feature = "voice")]
     pub fn wake_engines(mut self, engines: WakeEngines) -> Self {
         self.satellite.voice.engines = Some(engines);
@@ -712,8 +712,8 @@ impl SatelliteBuilder {
 
     /// Tells speech in the [`source`](Self::source) on the device: the satellite declares
     /// `audio.speech_activity` and says when people speak while it sleeps, sending no sound; awake,
-    /// what was heard since the word catches up with real time. `nestor_satellite::detectors`
-    /// (feature `wake`) has one.
+    /// what was heard since the word catches up with real time, so [`wake_engines`](Self::wake_engines)
+    /// need one. `nestor_satellite::detectors` (feature `wake`) has one.
     #[cfg(feature = "voice")]
     pub fn vad(mut self, vad: impl VoiceActivity) -> Self {
         self.satellite.voice.vad = Some(Box::new(vad));

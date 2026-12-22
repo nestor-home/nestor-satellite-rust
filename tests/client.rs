@@ -417,7 +417,7 @@ mod voice {
     use async_trait::async_trait;
     use nestor_satellite::{
         AUDIO_CAPTURE, AUDIO_PLAYBACK, AudioError, AudioSource, RecordingSink, SPEECH_ACTIVITY, SilenceSource,
-        ToneSource, VoiceActivity,
+        ToneSource, VoiceActivity, WakeEngines,
     };
 
     use super::*;
@@ -637,6 +637,8 @@ mod voice {
         let (_dir, tokens) = tokens();
         let built = builder("http://127.0.0.1:9", &tokens).vad(Quiet).build();
         assert!(matches!(built, Err(Error::NoMicrophone)));
+        let deaf = builder("http://127.0.0.1:9", &tokens).test_audio().wake_engines(WakeEngines::new()).build();
+        assert!(matches!(deaf, Err(Error::NoVoiceActivity)), "a wake word needs one");
         let satellite = builder("http://127.0.0.1:9", &tokens).test_audio().vad(Quiet).build().unwrap();
         let declared = satellite.manifest().to_json()["capabilities"].clone();
         assert!(declared.as_array().unwrap().contains(&json!({"name": SPEECH_ACTIVITY})), "{declared}");

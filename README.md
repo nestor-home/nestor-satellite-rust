@@ -95,7 +95,7 @@ let satellite = Satellite::builder("http://nestor.local:8471", manifest, tokens)
     .sink(Speaker::new())
     .wake_engines(WakeEngines::new().keywords(KeywordEngine::new("/var/cache/my-driver"))) // hears the word Nestor gives
     .wake_word(WakeSetting::new("Nestor", ["Nester"], 0.5)?) // until Nestor gives the household's
-    .vad(EarshotVad::default()) // audio.speech_activity: says when people speak while it sleeps, sending no sound
+    .vad(EarshotVad::default()) // required by the wake word; declares audio.speech_activity
     .body(MyBody) // MyBody::engaged(uses): what occupies the device, to show it
     .build()?;
 let button = satellite.observer();
