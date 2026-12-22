@@ -153,13 +153,9 @@ async fn every_new_connection_takes_the_last_servers_given_and_an_open_one_is_le
 async fn newer_servers_remake_the_voice_once_nothing_occupies_the_device_never_during_a_conversation() {
     let (first, renewed, rested) = (Turn::serve("pa").await, Turn::serve("pb").await, Turn::serve("pc").await);
     let answerer = Answerer::default();
-    let answering = answerer.clone();
     let core = FakeCore {
         ice: Some(json!([server(&first, "1765400000:a", "pa")])),
-        answer_audio: Some(Arc::new(move |offer| {
-            let answering = answering.clone();
-            Box::pin(async move { answering.answer(offer).await })
-        })),
+        answer_audio: Some(answerer.answering()),
         ..Default::default()
     };
     let (url, core) = core.serve().await;

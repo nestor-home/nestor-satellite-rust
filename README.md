@@ -142,18 +142,16 @@ Apache-2.0) is pure Rust. `WakeWordEngine`, `WakeWord` and `VoiceActivity` are t
 engine in.
 
 What occupies the device is told to the body as one set, each time it changes:
-`Body::engaged(&BTreeSet<Use>)`, with `Use::Voice` (awake), `Call`, `Live` (filmed for a person; a video call is both),
-`Snapshot` (a picture being taken) and `Tool` (a tool running). A robot raises its head while the
-set is not empty and lowers it once it is; `observer.engaged()` reads it from anywhere.
-`Body::attention(Attention)` says how far to turn to the person while awake: `Glance` on every wake
-(a quick sign), then `Conversation` when Nestor says the exchange goes on (head up, following the
-person), until sleep.
+`Body::engaged(&BTreeSet<Use>)`, with `Use::Voice` (awake), `Conversation` (awake, once Nestor says
+the exchange goes on; it ends with the voice), `Call`, `Live` (filmed for a person; a video call is
+both), `Snapshot` (a picture being taken) and `Tool` (a tool running). A robot gives a light, quick
+sign for `Voice` alone, raises its head for the rest and rests once the set is empty;
+`observer.engaged()` reads it from anywhere.
 
 Nestor tells the device what it makes of a turn without words, with `intent.acknowledge` and a
 `Meaning`: `Heard` (it heard the person and is at work on it; again while the answer is slow),
 `Done` (a quick action asked aloud was done, nothing will be said) or `Failed` (it could not answer,
-no words will come). The SDK calls `Body::acknowledge(meaning)` (a tilt of the head, a nod, a shake)
-and, with a speaker the household allowed, plays the meaning's short bundled cue: a soft note, a
+no words will come). The SDK calls `Body::acknowledge(meaning)` and, with a speaker the household allowed, plays the meaning's short bundled cue: a soft note, a
 chime, a low tone. `.cues([Meaning::Done, Meaning::Failed])` leaves out the cue of a heard turn; the
 body receives every meaning either way. The satellite declares `device.acknowledge` when it can show
 it (a speaker, or `expression.emotion`); Nestor sends the intent only then. A cue cuts the cue

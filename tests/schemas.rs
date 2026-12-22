@@ -18,8 +18,8 @@ use jsonschema::{Registry, Validator};
 use nestor_satellite::protocol::{IDENTIFY, PERSON_DETECTION};
 use nestor_satellite::wire;
 use nestor_satellite::{
-    Attention, Behavior, Capability, Device, Enrollment, EnrollmentMethod, Expression, Language, Manifest, Meaning,
-    PairingMethod, Risk, Satellite, TokenStore, Tool, WakeBy, WakeEngine,
+    Behavior, Capability, Device, Enrollment, EnrollmentMethod, Expression, Language, Manifest, Meaning, PairingMethod,
+    Risk, Satellite, TokenStore, Tool, WakeBy, WakeEngine,
 };
 use serde_json::{Value, json};
 
@@ -70,8 +70,6 @@ fn the_sdk_knows_every_value_the_core_may_send() {
     assert_eq!(expressions, enum_of("intent.expression.json", "expression"));
     let meanings: Vec<String> = Meaning::ALL.iter().map(|m| m.as_str().to_owned()).collect();
     assert_eq!(meanings, enum_of("intent.acknowledge.json", "meaning"));
-    let attentions: Vec<String> = Attention::ALL.iter().map(|a| a.as_str().to_owned()).collect();
-    assert_eq!(attentions, enum_of("intent.attention.json", "attention"));
     let woken_by: Vec<String> = WakeBy::ALL.iter().map(|b| b.as_str().to_owned()).collect();
     assert_eq!(woken_by, enum_of("observation.wake.json", "by"), "and the SDK sends each");
     let risks: Vec<&str> = Risk::ALL.iter().map(|r| r.as_str()).collect();
@@ -209,8 +207,7 @@ fn from_core() -> Vec<Value> {
         json!({"type": "intent.acknowledge", "id": "m-27", "at": at, "payload": {"meaning": "done"}}),
         json!({"type": "intent.acknowledge", "id": "m-28", "at": at, "payload": {"meaning": "failed"}}),
         json!({"type": "intent.sleep", "id": "m-16", "at": at, "payload": {"reason": "no_speech"}}),
-        json!({"type": "intent.attention", "id": "m-30", "at": at, "payload": {"attention": "glance"}}),
-        json!({"type": "intent.attention", "id": "m-31", "at": at, "payload": {"attention": "conversation"}}),
+        json!({"type": "intent.attention", "id": "m-30", "at": at, "payload": {}}),
         json!({"type": "welcome", "id": "m-17", "at": at,
                "payload": {"device_id": "enceinte-salon", "room": "salon", "capabilities": ["audio.capture"],
                            "wake": {"word": "Nestor", "variants": [], "sensitivity": 0.5}}}),

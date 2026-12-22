@@ -17,7 +17,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::protocol::{Attention, Behavior, Expression, Manifest, Meaning, ProtocolError, WakeBy, WakeEngine};
+use crate::protocol::{Behavior, Expression, Manifest, Meaning, ProtocolError, WakeBy, WakeEngine};
 
 /// `hello`: the first message of a link, the device's manifest and its token.
 pub const HELLO: &str = "hello";
@@ -72,7 +72,7 @@ pub const INTENT_WAKE_WORD: &str = "intent.wake_word";
 pub const INTENT_TOOL_CALL: &str = "intent.tool.call";
 /// `intent.acknowledge`: what the core says of a turn (heard, done, failed); show it briefly, say nothing.
 pub const INTENT_ACKNOWLEDGE: &str = "intent.acknowledge";
-/// `intent.attention`: how far the awake device turns to the person (glance, conversation).
+/// `intent.attention`: the exchange goes on, full attention to the person until sleep.
 pub const INTENT_ATTENTION: &str = "intent.attention";
 /// `intent.ice`: the STUN and TURN servers to connect with from now on (R1).
 pub const INTENT_ICE: &str = "intent.ice";
@@ -470,10 +470,11 @@ pub enum Intent {
     WakeWord(WakeSetting),
     /// The assistant calls a tool of the device: answer with [`tool_result`].
     ToolCall(ToolCall),
-    /// What the core says of a turn: show it briefly (a cue, a nod, a short tone), say nothing.
+    /// What the core says of a turn, with a short sound, never with speech.
     Acknowledge(Meaning),
-    /// How far the awake device turns to the person: the core asks for the conversation.
-    Attention(Attention),
+    /// The exchange goes on: full attention to the person until sleep ([`crate::Use::Conversation`]).
+    /// Asleep, nothing changes.
+    Attention,
     /// The STUN and TURN servers every new WebRTC connection uses from now on (R1), replacing
     /// those of `welcome` or the previous `intent.ice`; the voice reconnects through them once
     /// nothing occupies the device, an open session keeps its own.
@@ -683,8 +684,8 @@ pub fn decode(data: Value) -> Result<Received, ProtocolError> {
             Message::Intent(Intent::Acknowledge(p.meaning))
         }
         INTENT_ATTENTION => {
-            let p: AttentionPayload = payload_of(&message_type, payload)?;
-            Message::Intent(Intent::Attention(p.attention))
+            let _: EmptyPayload = payload_of(&message_type, payload)?;
+            Message::Intent(Intent::Attention)
         }
         INTENT_ICE => {
             let p: IcePayload = payload_of(&message_type, payload)?;
@@ -730,12 +731,6 @@ struct UpdatePayload {
 #[serde(deny_unknown_fields)]
 struct AcknowledgePayload {
     meaning: Meaning,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AttentionPayload {
-    attention: Attention,
 }
 
 #[derive(Deserialize)]
@@ -969,8 +964,7 @@ mod tests {
             message(INTENT_MEDIA_SNAPSHOT, json!({"size": 1})),
             message(INTENT_LISTEN, json!({"seconds": 5})),
             message(INTENT_SLEEP, json!({})),
-            message(INTENT_ATTENTION, json!({})),
-            message(INTENT_ATTENTION, json!({"attention": "stare"})),
+            message(INTENT_ATTENTION, json!({"attention": "conversation"})),
             message(INTENT_SLEEP, json!({"reason": "ended", "extra": 1})),
             message(INTENT_TOOL_CALL, json!({"call_id": "c", "name": "nod"})),
             message(INTENT_TOOL_CALL, json!({"call_id": "", "name": "nod", "arguments": {}})),

@@ -1,11 +1,10 @@
-//! How far the device turns to the person, over a link to a fake core: every wake starts at a
-//! glance, `intent.attention` asks for the conversation while awake, and sleep ends it.
+//! The conversation, over a link to a fake core: `intent.attention` holds it while the device is
+//! awake, once, and it ends with the voice.
 #![cfg(feature = "voice")]
 #![allow(clippy::unwrap_used)] // test helpers fail loudly
 
 mod support;
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use nestor_satellite::{Device, Language, Manifest, Satellite, Use};
@@ -14,16 +13,9 @@ use support::answerer::Answerer;
 use support::{FakeCore, Outputs, envelope, tokens, wait_for};
 
 #[tokio::test]
-async fn each_wake_starts_at_a_glance_and_the_conversation_asked_for_lasts_until_sleep() {
+async fn the_conversation_asked_for_is_held_while_awake_once_and_sleeps_with_the_voice() {
     let answerer = Answerer::default();
-    let answering = answerer.clone();
-    let core = FakeCore {
-        answer_audio: Some(Arc::new(move |offer| {
-            let answering = answering.clone();
-            Box::pin(async move { answering.answer(offer).await })
-        })),
-        ..Default::default()
-    };
+    let core = FakeCore { answer_audio: Some(answerer.answering()), ..Default::default() };
     let (url, core) = core.serve().await;
     let (_dir, tokens) = tokens();
     tokens.save(&url, "robot-salon", "nst1_p0").unwrap();
@@ -40,27 +32,18 @@ async fn each_wake_starts_at_a_glance_and_the_conversation_asked_for_lasts_until
     let talking = async {
         wait_for(|| answerer.connected() == 1).await;
         assert!(observer.wake().unwrap());
-        core.send(envelope("intent.attention", "a-1", json!({"attention": "conversation"})));
-        wait_for(|| acked("a-1")).await;
+        for id in ["a-1", "a-2"] {
+            core.send(envelope("intent.attention", id, json!({})));
+            wait_for(|| acked(id)).await; // the second changes nothing
+        }
         core.send(envelope("intent.sleep", "s-1", json!({"reason": "ended"})));
-        wait_for(|| !observer.engaged().contains(&Use::Voice)).await;
-        core.send(envelope("intent.attention", "a-2", json!({"attention": "conversation"})));
-        wait_for(|| acked("a-2")).await; // asleep: it no longer applies
+        wait_for(|| acked("s-1")).await;
+        core.send(envelope("intent.attention", "a-3", json!({})));
+        wait_for(|| acked("a-3")).await; // asleep: nothing changes
         assert!(observer.wake().unwrap());
         wait_for(|| observer.engaged().contains(&Use::Voice)).await;
-        let shown: Vec<String> =
-            body.noted().into_iter().filter(|n| n.starts_with("attention") || n.starts_with("engaged")).collect();
-        assert_eq!(
-            shown,
-            [
-                "attention glance",
-                "engaged [voice]",
-                "attention conversation",
-                "engaged []",
-                "attention glance",
-                "engaged [voice]"
-            ]
-        );
+        let shown: Vec<String> = body.noted().into_iter().filter(|n| n.starts_with("engaged")).collect();
+        assert_eq!(shown, ["engaged [voice]", "engaged [voice conversation]", "engaged []", "engaged [voice]"]);
     };
     tokio::time::timeout(Duration::from_secs(20), satellite.run_until(talking)).await.unwrap().unwrap();
 }

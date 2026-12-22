@@ -53,7 +53,7 @@ pub const MEDIA_INDICATOR: &str = "media.indicator";
 pub const TOOLS: &str = "device.tools";
 
 /// The device shows what the core says of a turn (`intent.acknowledge` and its [`Meaning`]): heard,
-/// done or failed, briefly and never with speech (a cue, a nod, a short tone). Declared when the
+/// done or failed, with a short sound, never with speech. Declared when the
 /// device can show it: a speaker for the bundled cues, or `expression.emotion` for
 /// [`Body::acknowledge`](crate::Body::acknowledge).
 pub const ACKNOWLEDGE: &str = "device.acknowledge";
@@ -144,9 +144,9 @@ pub enum Meaning {
     /// The turn was heard and the assistant is at work on it: a thinking cue. It comes again while
     /// the answer is slow.
     Heard,
-    /// A quick action asked aloud was done, and nothing will be said of it: a nod, a short chime.
+    /// A quick action asked aloud was done, and nothing will be said of it: a short chime.
     Done,
-    /// The assistant could not answer, and no words will come: a short error tone, a shake of the head.
+    /// The assistant could not answer, and no words will come: a short error tone.
     Failed,
 }
 
@@ -161,36 +161,6 @@ impl Meaning {
             Self::Done => "done",
             Self::Failed => "failed",
         }
-    }
-}
-
-/// How far the device turns to the person while awake (`intent.attention`): every wake starts at a
-/// glance, and the core asks for the conversation when the exchange goes on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Attention {
-    /// A light, quick sign: it woke for one request and may sleep again at once.
-    Glance,
-    /// Full attention: head up, following the person.
-    Conversation,
-}
-
-impl Attention {
-    /// Every level, in the schema's order.
-    pub const ALL: [Self; 2] = [Self::Glance, Self::Conversation];
-
-    /// The wire name (`"glance"`).
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Glance => "glance",
-            Self::Conversation => "conversation",
-        }
-    }
-}
-
-impl fmt::Display for Attention {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
     }
 }
 

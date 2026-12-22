@@ -64,6 +64,15 @@ impl Answerer {
         sdp
     }
 
+    /// What a [`FakeCore`](super::FakeCore) answers the device's offers with: this answerer.
+    pub fn answering(&self) -> super::AnswerAudio {
+        let answerer = self.clone();
+        std::sync::Arc::new(move |offer| {
+            let answerer = answerer.clone();
+            Box::pin(async move { answerer.answer(offer).await })
+        })
+    }
+
     pub fn connected(&self) -> usize {
         self.connected.load(Ordering::SeqCst)
     }

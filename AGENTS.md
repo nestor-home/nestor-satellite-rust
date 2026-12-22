@@ -44,8 +44,8 @@ src/
 │                 the WebSocket link (hello/welcome, acks, close codes, silence), Observer, Backoff
 ├── dispatch.rs   Dispatcher: one link message → Body or TextDisplay call + ack (transport-agnostic)
 ├── body.rs       Body: what a driver implements to carry out intents (no-op defaults), Use
-├── engaged.rs    Engagement: what occupies the device (voice, call, live, snapshot, tool), told to
-│                 Body::engaged as one set each time it changes, and Body::attention
+├── engaged.rs    Engagement: what occupies the device (voice, conversation, call, live, snapshot,
+│                 tool), told to Body::engaged as one set each time it changes
 ├── tools.rs      Tool, Risk, ToolSpec, Tools: the device's tools (device.tools), each call answered once
 ├── volume.rs     Volume: the speaker's level, a gain on all it plays, kept with the token; the built-in
 │                 tool `volume` (feature `voice`)
@@ -162,9 +162,9 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    changes (`Body::engaged`), whatever the driver does. Each use is held while it lasts and released
    when it ends or its task is aborted (the link closed). The body is told in order with no lock
    held (it may read or change the set from `Body::engaged`); the voice follows the gate's last
-   turn, whatever order two threads report it in. In the same order, `Body::attention` hears
-   `Glance` just before each wake's `Use::Voice`, and `Conversation` on `intent.attention` while
-   awake (asleep, it is ignored).
+   turn, whatever order two threads report it in. `Use::Conversation` begins on `intent.attention`
+   only while the voice is held and ends with it, in the same set (a wake after a sleep told late
+   starts without it).
 17. **Tools answer once** (`tools.rs`): every `intent.tool.call` gets one
    `observation.tool.result`, `output` cut to 8,000 characters or `error` cut to 500 (tools not
    allowed, an unknown tool, arguments the tool's own JSON Schema refuses, the handler's error or

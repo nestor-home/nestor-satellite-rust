@@ -363,8 +363,8 @@ impl Satellite {
                                 self.listen_for(session, token, setting);
                                 Some(reply)
                             }
-                            Outcome::Attention { reply, attention } => {
-                                self.shared.engagement.attend(attention);
+                            Outcome::Attention { reply } => {
+                                self.shared.engagement.converse();
                                 Some(reply)
                             }
                             Outcome::Wake { reply, wake } => {
@@ -687,8 +687,9 @@ impl SatelliteBuilder {
         self
     }
 
-    /// What hears the household's wake word in the [`source`](Self::source) on the device: the
-    /// microphone goes to the core from the end of the word until the core puts it back to sleep.
+    /// What hears the household's wake word in the [`source`](Self::source) on the device: woken by
+    /// it, the microphone goes to the core from before the word, said whole, until the core puts it
+    /// back to sleep.
     /// The word, its variants and sensitivity are the ones the core gives (`welcome.wake`,
     /// `intent.wake_word`): by the household's model when `engines` has an engine for its format,
     /// else by keyword spotting; the satellite reports which in `observation.wake_word`. Without

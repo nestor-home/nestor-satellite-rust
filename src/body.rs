@@ -8,13 +8,16 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
-use crate::protocol::{Attention, Behavior, Expression, Meaning};
+use crate::protocol::{Behavior, Expression, Meaning};
 
 /// What occupies the device now ([`Body::engaged`]): the SDK keeps track of each.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Use {
     /// Awake: its microphone goes to the core.
     Voice,
+    /// Awake, and the exchange goes on (`intent.attention`): full attention to the person. Held
+    /// only with [`Use::Voice`], and ends with it.
+    Conversation,
     /// A call a person opened through it.
     Call,
     /// A person watches through its camera (a video call is both a call and live).
@@ -27,12 +30,13 @@ pub enum Use {
 
 impl Use {
     /// Every use.
-    pub const ALL: [Self; 5] = [Self::Voice, Self::Call, Self::Live, Self::Snapshot, Self::Tool];
+    pub const ALL: [Self; 6] = [Self::Voice, Self::Conversation, Self::Call, Self::Live, Self::Snapshot, Self::Tool];
 
     /// Its name (`"voice"`).
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Voice => "voice",
+            Self::Conversation => "conversation",
             Self::Call => "call",
             Self::Live => "live",
             Self::Snapshot => "snapshot",
@@ -72,24 +76,18 @@ pub trait Body: Send + Sync + 'static {
     /// The link to the core came up (welcomed) or went down.
     fn connected(&self, _up: bool) {}
 
-    /// What occupies the device changed: `uses` is the whole set now (awake, in a call, watched, a
-    /// picture taken, a tool running). Called only when it changes. A robot raises its head while it
-    /// is not empty and lowers it once it is. Called with no lock held: it may read
+    /// What occupies the device changed: `uses` is the whole set now (awake, in conversation, in a
+    /// call, watched, a picture taken, a tool running). Called only when it changes. A robot gives a
+    /// light, quick sign for [`Use::Voice`] alone, raises its head for the rest, and rests once the
+    /// set is empty. Called with no lock held: it may read
     /// [`Observer::engaged`](crate::Observer::engaged).
     fn engaged(&self, _uses: &BTreeSet<Use>) {}
 
-    /// What the core says of a turn (`intent.acknowledge`), to show briefly and say nothing of:
-    /// [`Meaning::Heard`] it is at work on it (a tilt of the head, a light that breathes; again while
-    /// the answer is slow), [`Meaning::Done`] a quick action was done (a nod, a blink),
-    /// [`Meaning::Failed`] it could not answer (a shake of the head). With a speaker, the SDK also
-    /// plays the meaning's short cue. By default nothing.
+    /// What the core says of a turn (`intent.acknowledge`), with no word: [`Meaning::Heard`] it is
+    /// at work on it (again while the answer is slow), [`Meaning::Done`] a quick action was done,
+    /// [`Meaning::Failed`] it could not answer. With a speaker, the SDK also plays the meaning's
+    /// short cue. By default nothing.
     fn acknowledge(&self, _meaning: Meaning) {}
-
-    /// How far to turn to the person while awake ([`Attention`]): [`Attention::Glance`] as it wakes,
-    /// just before [`Body::engaged`] holds [`Use::Voice`], then [`Attention::Conversation`] when the
-    /// core asks. Sleep ends it, through [`Body::engaged`]. By default nothing: the body shows
-    /// [`Use::Voice`] alone.
-    fn attention(&self, _attention: Attention) {}
 }
 
 /// A body that does nothing: a speaker without lights or motors.

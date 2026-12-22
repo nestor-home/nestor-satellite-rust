@@ -395,10 +395,6 @@ impl Body for Outputs {
     fn acknowledge(&self, meaning: nestor_satellite::Meaning) {
         self.note(format!("acknowledge {meaning}"));
     }
-
-    fn attention(&self, attention: nestor_satellite::Attention) {
-        self.note(format!("attention {attention}"));
-    }
 }
 
 pub fn tokens() -> (tempfile::TempDir, TokenStore) {

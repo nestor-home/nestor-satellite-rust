@@ -1,6 +1,6 @@
 //! What the satellite does with each message from the core: hand intents to the body or the text
-//! display and acknowledge them, hand updates, media sessions, the microphone's waking and
-//! attention, tool calls and ICE servers to the link, take note of the welcome.
+//! display and acknowledge them, hand updates, media sessions, the microphone's waking, attention,
+//! tool calls and ICE servers to the link, take note of the welcome.
 //!
 //! It knows nothing of the transport: a driver with a link of its own can reuse it.
 
@@ -9,7 +9,6 @@ use std::sync::Arc;
 use tracing::{debug, warn};
 
 use crate::body::Body;
-use crate::protocol::Attention;
 use crate::text::TextDisplay;
 use crate::wire::{self, IceServer, Intent, MediaIntent, Message, ToolCall, WakeIntent, WakeSetting, Welcome};
 
@@ -53,19 +52,18 @@ pub enum Outcome {
         /// The word, and its model when it has one.
         setting: WakeSetting,
     },
+    /// Send this reply (the `ack`), and give the person full attention if awake
+    /// ([`crate::Use::Conversation`]).
+    Attention {
+        /// The `ack`, as JSON text.
+        reply: String,
+    },
     /// Send this reply (the `ack`), and carry out the call with the device's tools.
     ToolCall {
         /// The `ack`, as JSON text.
         reply: String,
         /// The call.
         call: ToolCall,
-    },
-    /// Send this reply (the `ack`), and turn to the person as far as asked, while awake.
-    Attention {
-        /// The `ack`, as JSON text.
-        reply: String,
-        /// How far.
-        attention: Attention,
     },
     /// Send this reply (the `ack`), and connect through these servers from now on (R1).
     Ice {
@@ -121,11 +119,9 @@ impl Dispatcher {
             Message::Intent(Intent::WakeWord(setting)) => {
                 Outcome::WakeWord { reply: wire::ack(&received.id).to_string(), setting }
             }
+            Message::Intent(Intent::Attention) => Outcome::Attention { reply: wire::ack(&received.id).to_string() },
             Message::Intent(Intent::ToolCall(call)) => {
                 Outcome::ToolCall { reply: wire::ack(&received.id).to_string(), call }
-            }
-            Message::Intent(Intent::Attention(attention)) => {
-                Outcome::Attention { reply: wire::ack(&received.id).to_string(), attention }
             }
             Message::Intent(Intent::Ice(servers)) => {
                 Outcome::Ice { reply: wire::ack(&received.id).to_string(), servers }
@@ -146,8 +142,8 @@ impl Dispatcher {
                     | Intent::Media(_)
                     | Intent::Wake(_)
                     | Intent::WakeWord(_)
+                    | Intent::Attention
                     | Intent::ToolCall(_)
-                    | Intent::Attention(_)
                     | Intent::Ice(_) => {}
                 }
                 Outcome::Reply(wire::ack(&received.id).to_string())
@@ -291,19 +287,6 @@ mod tests {
             Outcome::Wake { wake: WakeIntent::Sleep, .. }
         ));
         assert_eq!(body.calls(), ["heartbeat", "heartbeat"]);
-    }
-
-    #[test]
-    fn attention_is_acknowledged_and_handed_to_the_link_which_knows_whether_it_is_awake() {
-        let (body, dispatcher) = setup();
-        let Outcome::Attention { reply, attention } =
-            dispatcher.handle(&message("intent.attention", json!({"attention": "conversation"})))
-        else {
-            panic!("not handed to the link");
-        };
-        assert_eq!(attention, Attention::Conversation);
-        assert_eq!(acked(Outcome::Reply(reply))["payload"], json!({"of": "intent-7"}));
-        assert_eq!(body.calls(), ["heartbeat"]);
     }
 
     #[test]
