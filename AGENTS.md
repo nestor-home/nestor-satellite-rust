@@ -126,7 +126,7 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
 12. **Capabilities follow what is given.** `text.display` from a `TextDisplay`, `text.input` from
    `text_input()`, `audio.capture` from a source, `audio.playback` from a sink, `audio.speech_activity`
    from a `vad`, `device.tools` from a `Tool` or a sink (the manifest lists them, `volume` built in), `device.update` from
-   an `Updater`, `video.capture` from a `Camera`, `media.indicator` from a `MediaIndicator`. A manifest declaring one of them without it is refused (`Error::NotProvided`). Wake word engines without a `vad` are refused (`Error::NoVoiceActivity`): the speech after the word catches up by skipping silence.
+   an `Updater`, `video.capture` from a `Camera`, `media.indicator` from a `MediaIndicator`. A manifest declaring one of them without it is refused (`Error::NotProvided`). Wake word engines without a `vad` are refused (`Error::NoVoiceActivity`): the speech after the word catches up by skipping silence. The word goes whole for `word_span` (the engine's delay plus 130 ms a letter of the longest spelling, the same in every SDK).
 13. **The core never chooses what is installed.** An `Updater` asks the software's own source; the
    satellite installs only the newer version it found and reported, never one the core names, never
    an older one. A new version not welcomed within the grace period (60 s) reinstalls the one that ran

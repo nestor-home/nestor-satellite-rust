@@ -8,11 +8,11 @@
 //! - W2. It wakes on its word (`by: word`) or on [`Observer::wake`](crate::Observer::wake) (a
 //!   button, a touch, its program); with neither, never.
 //! - W3. On waking it sends `observation.wake` and its microphone at once, never waiting for the core:
-//!   woken by its word, first the word whole (what it heard for the engine's [`WakeWord::span`]:
-//!   where a word ends cannot be told from when it is detected, so the word is sent and the core
-//!   takes it off the start of what it hears); with a
-//!   [`VoiceActivity`], its silent frames are skipped until the stream is back to real time (down to
-//!   the voice activity's own delay), without one that delay stays.
+//!   woken by its word, first the word whole (what it heard for the engine's [`WakeWord::span`],
+//!   [`word_span`]: where a word ends cannot be told from when it is detected, so the word is sent
+//!   and the core takes it off the start of what it hears); its silent frames, told by the
+//!   [`VoiceActivity`] a wake word needs, are skipped until the stream is back to real time (down to
+//!   the voice activity's own delay).
 //! - W4. Awake until `intent.sleep`, [`Observer::cancel`](crate::Observer::cancel)
 //!   (`observation.wake.cancelled`), or the loss of the link or of the audio. Its word said again
 //!   while awake changes nothing.
@@ -76,9 +76,32 @@ pub struct Detection {
     pub score: f64,
 }
 
+/// How long a keyword spotter takes to tell the word once it ends ("Hey Jarvis": 0.42 s), with some
+/// margin: [`word_span`].
+pub const KEYWORDS_DELAY: Duration = Duration::from_millis(500);
+/// How long a trained model takes to tell the word once it ends (0.16 s before to 0.33 s after):
+/// [`word_span`].
+pub const TRAINED_DELAY: Duration = Duration::from_millis(350);
+/// A slow speaker's time for a letter: "Hey Jarvis" took 0.82 s for 9 letters, "Richie" 0.51 to
+/// 0.63 s for 6.
+const LETTER: Duration = Duration::from_millis(130);
+
+/// How far before its detection the word of `spec` may begin, the same in every Nestor SDK: the
+/// engine's `delay` plus 130 ms a letter of its longest spelling (word or variant; only letters are
+/// said). A little long is fine: the core takes off what was said before the word.
+pub fn word_span(spec: &WakeWordSpec, delay: Duration) -> Duration {
+    let letters = std::iter::once(&spec.word)
+        .chain(&spec.variants)
+        .map(|said| said.chars().filter(|c| c.is_alphabetic()).count())
+        .max()
+        .unwrap_or(0);
+    delay + LETTER * u32::try_from(letters).unwrap_or(u32::MAX)
+}
+
 /// Listens for a word in the microphone's frames, on the device.
 pub trait WakeWord: Send + 'static {
-    /// How far before its detection its word may begin: that much audio is sent first (W3).
+    /// How far before its detection its word may begin ([`word_span`]): that much audio is sent
+    /// first (W3).
     fn span(&self) -> Duration {
         Duration::ZERO
     }
@@ -734,6 +757,22 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::*;
+
+    #[test]
+    fn a_word_goes_whole_for_as_long_as_its_longest_spelling_takes_a_slow_speaker_in_every_sdk() {
+        let spec = |word: &str, variants: &[&str]| WakeWordSpec {
+            word: word.into(),
+            variants: variants.iter().map(|&v| v.into()).collect(),
+            sensitivity: 0.5,
+            model: None,
+        };
+        let spans: Vec<(u128, u128)> =
+            [spec("Richie", &[]), spec("Hey Jarvis", &[]), spec("Richie", &["Ritchie", "Hey Richie"])]
+                .iter()
+                .map(|spec| (word_span(spec, KEYWORDS_DELAY).as_millis(), word_span(spec, TRAINED_DELAY).as_millis()))
+                .collect();
+        assert_eq!(spans, [(1280, 1130), (1670, 1520), (1670, 1520)]);
+    }
 
     /// A link that keeps what the gate sent and showed; `linked` says whether it takes messages.
     #[derive(Default)]
