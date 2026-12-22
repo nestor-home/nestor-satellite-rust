@@ -114,8 +114,7 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    CC BY 4.0). Each piece of
    `pairing-code-spoken` between the digits has a clip: change that sentence only with new clips,
    then `cp -R ../nestor-satellite-python/src/nestor_satellite/voice/* voice/` and list new files in
-   `speech.rs` (`core-unreachable-spoken` is said whole, from one clip). `heard.wav`, `done.wav` and
-   `failed.wav` (the cues of `intent.acknowledge`, CC0) are sounds keyed by their meaning, the same in
+   `speech.rs` (`core-unreachable-spoken` is said whole, from one clip). `done.wav` and `failed.wav` (the cues of `intent.acknowledge`, CC0) are sounds keyed by their meaning, the same in
    every language (`sounds` in `index.json`). It needs the `voice` feature, and is declared (`device_code.speech`) only for a
    sink given (not `test_audio`) and no display nor driver `Voice`; it stops when pairing ends,
    however it ends.
@@ -177,10 +176,10 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    sink once in `VoiceSetup::open`, so everything played goes through it, and is kept as `volume` in
    the token file (omitted at 100, kept when the token is forgotten).
 18. **`intent.acknowledge`** (`device.acknowledge`, declared by the SDK with a speaker or
-   `expression.emotion`, refused by hand otherwise) carries a required `Meaning` (`heard`, `done`,
+   `expression.emotion`, refused by hand otherwise) carries a required `Meaning` (`done`,
    `failed`) and calls `Body::acknowledge(meaning)` for every one; with a speaker allowed
    `audio.playback`, it plays the meaning's bundled cue when the meaning is in the builder's `cues`
-   (all by default; the CLI's `--no-heard-cue` leaves `heard` out). A cue cuts the cue before it,
+   (all by default). A cue cuts the cue before it,
    never the recorded voice's words, plays nothing during a call, and is otherwise written whole
    between two packets of the core's voice (`media::play` takes the sink one
    packet at a time; one writer at a time, no lock held for a whole track); it is acknowledged like every intent. `intent.sleep` takes any reason

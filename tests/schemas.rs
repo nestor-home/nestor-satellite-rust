@@ -203,7 +203,6 @@ fn from_core() -> Vec<Value> {
         json!({"type": "intent.sleep", "id": "m-15", "at": at, "payload": {"reason": "ended"}}),
         json!({"type": "intent.tool.call", "id": "m-20", "at": at,
                "payload": {"call_id": "c-1", "name": "look_toward", "arguments": {"direction": "left"}}}),
-        json!({"type": "intent.acknowledge", "id": "m-21", "at": at, "payload": {"meaning": "heard"}}),
         json!({"type": "intent.acknowledge", "id": "m-27", "at": at, "payload": {"meaning": "done"}}),
         json!({"type": "intent.acknowledge", "id": "m-28", "at": at, "payload": {"meaning": "failed"}}),
         json!({"type": "intent.sleep", "id": "m-16", "at": at, "payload": {"reason": "no_speech"}}),

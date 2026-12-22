@@ -149,12 +149,12 @@ sign for `Voice` alone, raises its head for the rest and rests once the set is e
 `observer.engaged()` reads it from anywhere.
 
 Nestor tells the device what it makes of a turn without words, with `intent.acknowledge` and a
-`Meaning`: `Heard` (it heard the person and is at work on it; again while the answer is slow),
-`Done` (a quick action asked aloud was done, nothing will be said) or `Failed` (it could not answer,
-no words will come). The SDK calls `Body::acknowledge(meaning)` and, with a speaker the household allowed, plays the meaning's short bundled cue: a soft note, a
-chime, a low tone. `.cues([Meaning::Done, Meaning::Failed])` leaves out the cue of a heard turn; the
-body receives every meaning either way. The satellite declares `device.acknowledge` when it can show
-it (a speaker, or `expression.emotion`); Nestor sends the intent only then. A cue cuts the cue
+`Meaning`: `Done` (a quick action asked aloud was done, nothing will be said) or `Failed` (it could
+not answer, no words will come). The SDK calls `Body::acknowledge(meaning)` and, with a speaker the
+household allowed, plays the meaning's short bundled cue: a chime, a low tone.
+`.cues([Meaning::Failed])` leaves out the chime of an action done; the body receives every meaning
+either way. The satellite declares `device.acknowledge` when it can show it (a speaker, or
+`expression.emotion`); Nestor sends the intent only then. A cue cuts the cue
 before it but never the device's recorded voice, plays nothing during a call, and is otherwise
 played whole between two packets of Nestor's voice.
 
@@ -239,7 +239,6 @@ nestor-satellite run --core https://nestor.example.org --room entree --camera /d
 nestor-satellite run --core http://nestor.local:8471 --room salon --wake-word "Nestor" \
   --wake-variants "Nester,Nestore" --wake-sensitivity 0.6  # until Nestor gives its word; --keywords-model <dir> for another model
 nestor-satellite run --core http://nestor.local:8471 --room bureau --enter-to-talk   # Enter talks, Enter cuts off
-nestor-satellite run --core http://nestor.local:8471 --room chambre --no-heard-cue   # silent while Nestor works
 ```
 
 Building needs Rust 1.95+ and a C compiler; the `voice` feature also needs `cmake`, and on Linux

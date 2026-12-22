@@ -83,9 +83,8 @@ pub trait Body: Send + Sync + 'static {
     /// [`Observer::engaged`](crate::Observer::engaged).
     fn engaged(&self, _uses: &BTreeSet<Use>) {}
 
-    /// What the core says of a turn (`intent.acknowledge`), with no word: [`Meaning::Heard`] it is
-    /// at work on it (again while the answer is slow), [`Meaning::Done`] a quick action was done,
-    /// [`Meaning::Failed`] it could not answer. With a speaker, the SDK also plays the meaning's
+    /// What the core says of a turn (`intent.acknowledge`), with no word: [`Meaning::Done`] a quick
+    /// action was done, [`Meaning::Failed`] it could not answer. With a speaker, the SDK also plays the meaning's
     /// short cue. By default nothing.
     fn acknowledge(&self, _meaning: Meaning) {}
 }

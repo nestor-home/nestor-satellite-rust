@@ -678,9 +678,8 @@ impl SatelliteBuilder {
     }
 
     /// The meanings of `intent.acknowledge` the [`sink`](Self::sink) plays a short bundled cue for:
-    /// all by default (a soft note when heard, a chime when done, a low tone when failed). Leave
-    /// [`Meaning::Heard`](crate::Meaning::Heard) out for a device that stays silent while the
-    /// assistant works. The [`Body`] receives every meaning either way.
+    /// all by default (a chime when done, a low tone when failed). The [`Body`] receives every
+    /// meaning either way.
     #[cfg(feature = "voice")]
     pub fn cues(mut self, cues: impl IntoIterator<Item = protocol::Meaning>) -> Self {
         self.satellite.cues = cues.into_iter().collect();

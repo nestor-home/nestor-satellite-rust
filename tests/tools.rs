@@ -142,20 +142,16 @@ fn acknowledge(id: &str, meaning: Meaning) -> Value {
 
 #[tokio::test]
 async fn each_meaning_reaches_the_body() {
-    let script = vec![
-        acknowledge("i-1", Meaning::Heard),
-        acknowledge("i-2", Meaning::Done),
-        acknowledge("i-3", Meaning::Failed),
-    ];
+    let script = vec![acknowledge("i-1", Meaning::Done), acknowledge("i-2", Meaning::Failed)];
     let (url, core) = FakeCore { script, ..Default::default() }.serve().await;
     let (_dir, tokens) = tokens();
     tokens.save(&url, "robot-salon", "nst1_p0").unwrap();
     let body = Outputs::default();
     let satellite = builder(&url, &tokens).body(body.clone()).build().unwrap();
-    satellite.run_until(wait_for(|| body.count("acknowledge") == 3)).await.unwrap();
+    satellite.run_until(wait_for(|| body.count("acknowledge") == 2)).await.unwrap();
     let shown: Vec<String> = body.noted().into_iter().filter(|n| n.starts_with("acknowledge")).collect();
-    assert_eq!(shown, ["acknowledge heard", "acknowledge done", "acknowledge failed"]);
-    wait_for(|| core.received_of("ack").len() == 3).await;
+    assert_eq!(shown, ["acknowledge done", "acknowledge failed"]);
+    wait_for(|| core.received_of("ack").len() == 2).await;
 }
 
 /// With a speaker, the cue of each meaning of `intent.acknowledge`, and the built-in tool `volume`.
@@ -207,9 +203,8 @@ mod cues {
 
     #[tokio::test]
     async fn only_the_chosen_cues_play_and_the_body_still_receives_every_meaning() {
-        let cues = [Meaning::Done, Meaning::Failed];
-        assert_eq!(played(Meaning::Heard, vec![], &cues).await, 0, "no cue when heard");
-        assert!(played(Meaning::Done, vec![], &cues).await > 0, "done still heard");
+        let cues = [Meaning::Failed];
+        assert_eq!(played(Meaning::Done, vec![], &cues).await, 0, "no cue when done");
         assert!(played(Meaning::Failed, vec![], &cues).await > 0, "failed still heard");
     }
 

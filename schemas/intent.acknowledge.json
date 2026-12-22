@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nestorhome.dev/schemas/satellite/1/intent.acknowledge.json",
-  "title": "Show what `meaning` says of the turn, briefly and never with speech, by a sound on a device that plays audio (its movements stay those of the conversation): `heard`, it was heard and the assistant is at work on it (a soft thinking sound; again when its first words are slow); `done`, a quick action was done and nothing is said of it (a short chime); `failed`, the assistant could not answer (a short error tone). Sent only to a device allowed `device.acknowledge`.",
+  "title": "Show what `meaning` says of the turn, briefly and never with speech, by a sound on a device that plays audio (its movements stay those of the conversation): `done`, a quick action was done and nothing is said of it (a short chime); `failed`, the assistant could not answer (a short error tone). Sent only to a device allowed `device.acknowledge`.",
   "x-protocol": "nestor.satellite/1",
   "x-direction": "to_satellite",
   "type": "object",
@@ -23,7 +23,6 @@
       "properties": {
         "meaning": {
           "enum": [
-            "heard",
             "done",
             "failed"
           ]

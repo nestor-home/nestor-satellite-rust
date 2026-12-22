@@ -141,9 +141,6 @@ impl Expression {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Meaning {
-    /// The turn was heard and the assistant is at work on it: a thinking cue. It comes again while
-    /// the answer is slow.
-    Heard,
     /// A quick action asked aloud was done, and nothing will be said of it: a short chime.
     Done,
     /// The assistant could not answer, and no words will come: a short error tone.
@@ -152,12 +149,11 @@ pub enum Meaning {
 
 impl Meaning {
     /// Every meaning, in the schema's order.
-    pub const ALL: [Self; 3] = [Self::Heard, Self::Done, Self::Failed];
+    pub const ALL: [Self; 2] = [Self::Done, Self::Failed];
 
-    /// The wire name (`"heard"`).
+    /// The wire name (`"done"`).
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Heard => "heard",
             Self::Done => "done",
             Self::Failed => "failed",
         }
