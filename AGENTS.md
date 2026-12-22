@@ -184,7 +184,7 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    never the recorded voice's words, plays nothing during a call, and is otherwise written whole
    between two packets of the core's voice (`media::play` takes the sink one
    packet at a time; one writer at a time, no lock held for a whole track); it is acknowledged like every intent. `intent.sleep` takes any reason
-   (`ended`, `no_speech`, `done`, or one a newer core adds) and does the same for each.
+   (`ended`, `no_speech`, or one a newer core adds) and does the same for each.
 
 19. **Only the core names ICE servers** (R1, `voice.rs`): every new peer connection, the voice's and
    each session's, uses exactly the servers of `welcome.ice`, then of each `intent.ice`, with their

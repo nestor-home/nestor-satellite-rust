@@ -24,8 +24,7 @@
         "reason": {
           "enum": [
             "ended",
-            "no_speech",
-            "done"
+            "no_speech"
           ]
         }
       },

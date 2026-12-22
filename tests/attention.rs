@@ -42,7 +42,7 @@ async fn each_wake_starts_at_a_glance_and_the_conversation_asked_for_lasts_until
         assert!(observer.wake().unwrap());
         core.send(envelope("intent.attention", "a-1", json!({"attention": "conversation"})));
         wait_for(|| acked("a-1")).await;
-        core.send(envelope("intent.sleep", "s-1", json!({"reason": "done"})));
+        core.send(envelope("intent.sleep", "s-1", json!({"reason": "ended"})));
         wait_for(|| !observer.engaged().contains(&Use::Voice)).await;
         core.send(envelope("intent.attention", "a-2", json!({"attention": "conversation"})));
         wait_for(|| acked("a-2")).await; // asleep: it no longer applies

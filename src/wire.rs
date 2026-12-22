@@ -498,9 +498,8 @@ pub enum WakeIntent {
     /// Listen for the answer to what the core just said aloud (`intent.listen`): taken only right
     /// after its voice played (W5).
     Listen,
-    /// Back to sleep (`intent.sleep`), whatever the reason the core gives (the conversation ended, a
-    /// quick action was done, or nothing was said to the assistant): the device does the same for
-    /// every one.
+    /// Back to sleep (`intent.sleep`), whatever the reason the core gives (the conversation ended,
+    /// or nothing was said to the assistant): the device does the same for every one.
     Sleep,
 }
 

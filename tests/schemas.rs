@@ -209,7 +209,6 @@ fn from_core() -> Vec<Value> {
         json!({"type": "intent.acknowledge", "id": "m-27", "at": at, "payload": {"meaning": "done"}}),
         json!({"type": "intent.acknowledge", "id": "m-28", "at": at, "payload": {"meaning": "failed"}}),
         json!({"type": "intent.sleep", "id": "m-16", "at": at, "payload": {"reason": "no_speech"}}),
-        json!({"type": "intent.sleep", "id": "m-29", "at": at, "payload": {"reason": "done"}}),
         json!({"type": "intent.attention", "id": "m-30", "at": at, "payload": {"attention": "glance"}}),
         json!({"type": "intent.attention", "id": "m-31", "at": at, "payload": {"attention": "conversation"}}),
         json!({"type": "welcome", "id": "m-17", "at": at,
