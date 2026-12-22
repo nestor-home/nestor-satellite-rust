@@ -88,5 +88,6 @@ pub use update::{Restart, UpdateError, Updater};
 pub use volume::{DEFAULT_VOLUME, VOLUME_STEP, Volume};
 #[cfg(feature = "voice")]
 pub use wake::{
-    Detection, ModelFile, VoiceActivity, WakeEngines, WakeWord, WakeWordEngine, WakeWordError, WakeWordSpec,
+    Detection, KEYWORDS_DELAY, ModelFile, TRAINED_DELAY, VoiceActivity, WakeEngines, WakeWord, WakeWordEngine,
+    WakeWordError, WakeWordSpec, word_span,
 };

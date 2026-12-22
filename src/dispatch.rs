@@ -1,6 +1,6 @@
 //! What the satellite does with each message from the core: hand intents to the body or the text
-//! display and acknowledge them, hand updates, media sessions, the microphone's waking, tool calls
-//! and ICE servers to the link, take note of the welcome.
+//! display and acknowledge them, hand updates, media sessions, the microphone's waking, attention,
+//! tool calls and ICE servers to the link, take note of the welcome.
 //!
 //! It knows nothing of the transport: a driver with a link of its own can reuse it.
 
@@ -51,6 +51,12 @@ pub enum Outcome {
         reply: String,
         /// The word, and its model when it has one.
         setting: WakeSetting,
+    },
+    /// Send this reply (the `ack`), and give the person full attention if awake
+    /// ([`crate::Use::Conversation`]).
+    Attention {
+        /// The `ack`, as JSON text.
+        reply: String,
     },
     /// Send this reply (the `ack`), and carry out the call with the device's tools.
     ToolCall {
@@ -113,6 +119,7 @@ impl Dispatcher {
             Message::Intent(Intent::WakeWord(setting)) => {
                 Outcome::WakeWord { reply: wire::ack(&received.id).to_string(), setting }
             }
+            Message::Intent(Intent::Attention) => Outcome::Attention { reply: wire::ack(&received.id).to_string() },
             Message::Intent(Intent::ToolCall(call)) => {
                 Outcome::ToolCall { reply: wire::ack(&received.id).to_string(), call }
             }
@@ -135,6 +142,7 @@ impl Dispatcher {
                     | Intent::Media(_)
                     | Intent::Wake(_)
                     | Intent::WakeWord(_)
+                    | Intent::Attention
                     | Intent::ToolCall(_)
                     | Intent::Ice(_) => {}
                 }

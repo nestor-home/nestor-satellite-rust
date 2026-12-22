@@ -26,7 +26,9 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 use crate::audio::Resampler;
-use crate::wake::{Detection, VoiceActivity, WakeWord, WakeWordEngine, WakeWordError, WakeWordSpec};
+use crate::wake::{
+    Detection, KEYWORDS_DELAY, VoiceActivity, WakeWord, WakeWordEngine, WakeWordError, WakeWordSpec, word_span,
+};
 
 /// The keyword spotting model fetched by default, its size and SHA-256.
 pub const KEYWORDS_MODEL: &str = "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01";
@@ -72,6 +74,8 @@ pub struct KeywordWakeWord {
     stream: OnlineStream,
     word: String,
     threshold: f64,
+    /// As long as its longest spelling takes to say ([`word_span`]).
+    span: Duration,
     /// The frame in floats, kept from one frame to the next.
     samples: Vec<f32>,
 }
@@ -103,14 +107,14 @@ impl KeywordWakeWord {
         let stream = spotter.create_stream();
         // The score of a wake: the threshold as written on the keyword lines, 3 decimals.
         let threshold = (tuning.threshold * 1000.0).round() / 1000.0;
-        Ok(Self { spotter, stream, word, threshold, samples: Vec::new() })
+        let span = word_span(spec, KEYWORDS_DELAY);
+        Ok(Self { spotter, stream, word, threshold, span, samples: Vec::new() })
     }
 }
 
 impl WakeWord for KeywordWakeWord {
-    /// Measured on a synthetic voice (Kokoro): "hey jarvis" spotted 0.32 s after its end.
-    fn delay(&self) -> Duration {
-        Duration::from_millis(400)
+    fn span(&self) -> Duration {
+        self.span
     }
 
     fn hear(&mut self, pcm: &[i16], sample_rate: u32) -> Option<Detection> {
@@ -411,6 +415,10 @@ mod tests {
         assert_eq!(heard[0].score, 0.17, "the threshold at 0.7, 3 decimals");
         assert!(spotted(&engine, "Jarvis", &[], 0.5).await.is_empty(), "a word not said");
         assert_eq!(spotted(&engine, "Lucie", &["Nestor"], 0.5).await[0].word, "Lucie", "a variant said: the word told");
+        let spec =
+            WakeWordSpec { word: "Nestor".into(), variants: vec!["Ri-Nestor".into()], sensitivity: 0.5, model: None };
+        let span = engine.build(&spec).await.unwrap().span();
+        assert_eq!(span, Duration::from_millis(500 + 130 * 8), "its longest spelling whole: eight letters");
     }
 
     #[test]

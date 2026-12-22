@@ -4,7 +4,7 @@
 //! `observation.wake.cancelled`, `observation.wake_word` and `observation.tool.result` included),
 //! typed text, `update.status` and `media.snapshot`; the core sends `welcome` and `intent.*`
 //! (`intent.media.*`, `intent.listen`, `intent.sleep`, `intent.wake_word`, `intent.tool.call`,
-//! `intent.acknowledge` and `intent.ice` included).
+//! `intent.acknowledge`, `intent.attention` and `intent.ice` included).
 //! Decoding is as strict as the server's: exactly the four envelope keys,
 //! an id of 1 to 64 characters, an ISO 8601 time, and a payload without unknown fields. A message
 //! *type* this SDK does not know is not an error, though ([`Message::Unknown`]): a newer core does
@@ -72,6 +72,8 @@ pub const INTENT_WAKE_WORD: &str = "intent.wake_word";
 pub const INTENT_TOOL_CALL: &str = "intent.tool.call";
 /// `intent.acknowledge`: what the core says of a turn (heard, done, failed); show it briefly, say nothing.
 pub const INTENT_ACKNOWLEDGE: &str = "intent.acknowledge";
+/// `intent.attention`: the exchange goes on, full attention to the person until sleep.
+pub const INTENT_ATTENTION: &str = "intent.attention";
 /// `intent.ice`: the STUN and TURN servers to connect with from now on (R1).
 pub const INTENT_ICE: &str = "intent.ice";
 
@@ -468,8 +470,11 @@ pub enum Intent {
     WakeWord(WakeSetting),
     /// The assistant calls a tool of the device: answer with [`tool_result`].
     ToolCall(ToolCall),
-    /// What the core says of a turn: show it briefly (a cue, a nod, a short tone), say nothing.
+    /// What the core says of a turn, with a short sound, never with speech.
     Acknowledge(Meaning),
+    /// The exchange goes on: full attention to the person until sleep ([`crate::Use::Conversation`]).
+    /// Asleep, nothing changes.
+    Attention,
     /// The STUN and TURN servers every new WebRTC connection uses from now on (R1), replacing
     /// those of `welcome` or the previous `intent.ice`; the voice reconnects through them once
     /// nothing occupies the device, an open session keeps its own.
@@ -677,6 +682,10 @@ pub fn decode(data: Value) -> Result<Received, ProtocolError> {
         INTENT_ACKNOWLEDGE => {
             let p: AcknowledgePayload = payload_of(&message_type, payload)?;
             Message::Intent(Intent::Acknowledge(p.meaning))
+        }
+        INTENT_ATTENTION => {
+            let _: EmptyPayload = payload_of(&message_type, payload)?;
+            Message::Intent(Intent::Attention)
         }
         INTENT_ICE => {
             let p: IcePayload = payload_of(&message_type, payload)?;
@@ -955,6 +964,7 @@ mod tests {
             message(INTENT_MEDIA_SNAPSHOT, json!({"size": 1})),
             message(INTENT_LISTEN, json!({"seconds": 5})),
             message(INTENT_SLEEP, json!({})),
+            message(INTENT_ATTENTION, json!({"attention": "conversation"})),
             message(INTENT_SLEEP, json!({"reason": "ended", "extra": 1})),
             message(INTENT_TOOL_CALL, json!({"call_id": "c", "name": "nod"})),
             message(INTENT_TOOL_CALL, json!({"call_id": "", "name": "nod", "arguments": {}})),

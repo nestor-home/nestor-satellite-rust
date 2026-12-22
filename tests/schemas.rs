@@ -85,6 +85,7 @@ fn the_sdk_knows_every_value_the_core_may_send() {
         to_satellite,
         [
             wire::INTENT_ACKNOWLEDGE,
+            wire::INTENT_ATTENTION,
             wire::INTENT_BEAT,
             wire::INTENT_BEHAVIOR,
             wire::INTENT_EXPRESSION,
@@ -206,6 +207,7 @@ fn from_core() -> Vec<Value> {
         json!({"type": "intent.acknowledge", "id": "m-27", "at": at, "payload": {"meaning": "done"}}),
         json!({"type": "intent.acknowledge", "id": "m-28", "at": at, "payload": {"meaning": "failed"}}),
         json!({"type": "intent.sleep", "id": "m-16", "at": at, "payload": {"reason": "no_speech"}}),
+        json!({"type": "intent.attention", "id": "m-30", "at": at, "payload": {}}),
         json!({"type": "welcome", "id": "m-17", "at": at,
                "payload": {"device_id": "enceinte-salon", "room": "salon", "capabilities": ["audio.capture"],
                            "wake": {"word": "Nestor", "variants": [], "sensitivity": 0.5}}}),

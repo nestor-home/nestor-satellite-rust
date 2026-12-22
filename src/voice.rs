@@ -115,6 +115,9 @@ impl VoiceSetup {
         if (self.engines.is_some() || self.word.is_some() || self.vad.is_some()) && self.source.is_none() {
             return Err(Error::NoMicrophone);
         }
+        if self.engines.is_some() && self.vad.is_none() {
+            return Err(Error::NoVoiceActivity);
+        }
         Ok(())
     }
 

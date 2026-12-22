@@ -81,8 +81,8 @@ async fn main() -> nestor_satellite::Result<()> {
 
 The microphone goes to Nestor only while the device is awake; asleep, it sends silence. Something
 wakes it: the household's word, heard on the device, or a person through its program (a button, a
-touch). Nestor
-puts it back to sleep once the conversation ends or nothing more is said to it, and may keep
+touch). Woken by its word, the device sends the word whole, then the rest: Nestor takes the word
+off what it hears. Nestor puts it back to sleep once the conversation ends or nothing more is said to it, and may keep
 listening right after a question it asked aloud. A device with no trigger never sends its microphone otherwise. Woken while Nestor cannot be
 reached, a device with a speaker says so in its own recorded voice and goes back to sleep.
 
@@ -95,7 +95,7 @@ let satellite = Satellite::builder("http://nestor.local:8471", manifest, tokens)
     .sink(Speaker::new())
     .wake_engines(WakeEngines::new().keywords(KeywordEngine::new("/var/cache/my-driver"))) // hears the word Nestor gives
     .wake_word(WakeSetting::new("Nestor", ["Nester"], 0.5)?) // until Nestor gives the household's
-    .vad(EarshotVad::default()) // audio.speech_activity: says when people speak while it sleeps, sending no sound
+    .vad(EarshotVad::default()) // required by the wake word; declares audio.speech_activity
     .body(MyBody) // MyBody::engaged(uses): what occupies the device, to show it
     .build()?;
 let button = satellite.observer();
@@ -142,15 +142,16 @@ Apache-2.0) is pure Rust. `WakeWordEngine`, `WakeWord` and `VoiceActivity` are t
 engine in.
 
 What occupies the device is told to the body as one set, each time it changes:
-`Body::engaged(&BTreeSet<Use>)`, with `Use::Voice` (awake), `Call`, `Live` (filmed for a person; a video call is both),
-`Snapshot` (a picture being taken) and `Tool` (a tool running). A robot raises its head while the
-set is not empty and lowers it once it is; `observer.engaged()` reads it from anywhere.
+`Body::engaged(&BTreeSet<Use>)`, with `Use::Voice` (awake), `Conversation` (awake, once Nestor says
+the exchange goes on; it ends with the voice), `Call`, `Live` (filmed for a person; a video call is
+both), `Snapshot` (a picture being taken) and `Tool` (a tool running). A robot gives a light, quick
+sign for `Voice` alone, raises its head for the rest and rests once the set is empty;
+`observer.engaged()` reads it from anywhere.
 
 Nestor tells the device what it makes of a turn without words, with `intent.acknowledge` and a
 `Meaning`: `Heard` (it heard the person and is at work on it; again while the answer is slow),
 `Done` (a quick action asked aloud was done, nothing will be said) or `Failed` (it could not answer,
-no words will come). The SDK calls `Body::acknowledge(meaning)` (a tilt of the head, a nod, a shake)
-and, with a speaker the household allowed, plays the meaning's short bundled cue: a soft note, a
+no words will come). The SDK calls `Body::acknowledge(meaning)` and, with a speaker the household allowed, plays the meaning's short bundled cue: a soft note, a
 chime, a low tone. `.cues([Meaning::Done, Meaning::Failed])` leaves out the cue of a heard turn; the
 body receives every meaning either way. The satellite declares `device.acknowledge` when it can show
 it (a speaker, or `expression.emotion`); Nestor sends the intent only then. A cue cuts the cue

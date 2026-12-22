@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://nestorhome.dev/schemas/satellite/1/intent.sleep.json",
-  "title": "Sleep: send only silence again until the next wake (W1, W4).",
+  "title": "Sleep: send only silence again until the next wake (W1, W4). `ended`: the conversation was closed; `no_speech`: nothing was said to the assistant within the listening window.",
   "x-protocol": "nestor.satellite/1",
   "x-direction": "to_satellite",
   "type": "object",

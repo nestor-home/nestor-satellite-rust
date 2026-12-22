@@ -59,6 +59,12 @@ pub enum Error {
     /// Wake word engines or a voice activity detector were given without a microphone to listen to.
     #[error("wake word engines and a voice activity detector listen to a microphone: give a source")]
     NoMicrophone,
+    /// Wake word engines were given without a voice activity detector: the word is sent whole, and
+    /// the speech after it catches up with real time by skipping silence.
+    #[error(
+        "wake word engines need a voice activity detector: the speech after the word catches up by skipping silence"
+    )]
+    NoVoiceActivity,
     /// The core answered something unexpected.
     #[error("the core answered {status}: {detail}")]
     Core {

@@ -8,9 +8,11 @@
 //! - W2. It wakes on its word (`by: word`) or on [`Observer::wake`](crate::Observer::wake) (a
 //!   button, a touch, its program); with neither, never.
 //! - W3. On waking it sends `observation.wake` and its microphone at once, never waiting for the core:
-//!   first what it heard since the end of the word (the detection's delay); with a
-//!   [`VoiceActivity`], its silent frames are skipped until the stream is back to real time (down to
-//!   the voice activity's own delay), without one that delay stays.
+//!   woken by its word, first the word whole (what it heard for the engine's [`WakeWord::span`],
+//!   [`word_span`]: where a word ends cannot be told from when it is detected, so the word is sent
+//!   and the core takes it off the start of what it hears); its silent frames, told by the
+//!   [`VoiceActivity`] a wake word needs, are skipped until the stream is back to real time (down to
+//!   the voice activity's own delay).
 //! - W4. Awake until `intent.sleep`, [`Observer::cancel`](crate::Observer::cancel)
 //!   (`observation.wake.cancelled`), or the loss of the link or of the audio. Its word said again
 //!   while awake changes nothing.
@@ -74,10 +76,33 @@ pub struct Detection {
     pub score: f64,
 }
 
+/// How long a keyword spotter takes to tell the word once it ends ("Hey Jarvis": 0.42 s), with some
+/// margin: [`word_span`].
+pub const KEYWORDS_DELAY: Duration = Duration::from_millis(500);
+/// How long a trained model takes to tell the word once it ends (0.16 s before to 0.33 s after):
+/// [`word_span`].
+pub const TRAINED_DELAY: Duration = Duration::from_millis(350);
+/// A slow speaker's time for a letter: "Hey Jarvis" took 0.82 s for 9 letters, "Richie" 0.51 to
+/// 0.63 s for 6.
+const LETTER: Duration = Duration::from_millis(130);
+
+/// How far before its detection the word of `spec` may begin, the same in every Nestor SDK: the
+/// engine's `delay` plus 130 ms a letter of its longest spelling (word or variant; only letters are
+/// said). A little long is fine: the core takes off what was said before the word.
+pub fn word_span(spec: &WakeWordSpec, delay: Duration) -> Duration {
+    let letters = std::iter::once(&spec.word)
+        .chain(&spec.variants)
+        .map(|said| said.chars().filter(|c| c.is_alphabetic()).count())
+        .max()
+        .unwrap_or(0);
+    delay + LETTER * u32::try_from(letters).unwrap_or(u32::MAX)
+}
+
 /// Listens for a word in the microphone's frames, on the device.
 pub trait WakeWord: Send + 'static {
-    /// How long after the end of its word it may detect it: that much audio is sent first (W3).
-    fn delay(&self) -> Duration {
+    /// How far before its detection its word may begin ([`word_span`]): that much audio is sent
+    /// first (W3).
+    fn span(&self) -> Duration {
         Duration::ZERO
     }
 
@@ -229,7 +254,7 @@ struct State {
     fresh: bool,
     /// The word's detector to listen with from the next frame (`Some(None)`: none any more).
     word: Option<Option<Box<dyn WakeWord>>>,
-    /// What the word's delay keeps, in frames.
+    /// What the word's span keeps, in frames.
     lookback: usize,
     /// How many times it fell asleep or woke: the body hears the last turn, whatever order two
     /// threads tell it in.
@@ -449,7 +474,7 @@ impl Gate {
     /// does not carry over to it.
     pub(crate) fn listen_for(&self, word: Option<Box<dyn WakeWord>>) {
         let mut state = self.state();
-        state.lookback = word.as_ref().map_or(0, |word| word.delay().div_duration_f64(FRAME).ceil() as usize);
+        state.lookback = word.as_ref().map_or(0, |word| word.span().div_duration_f64(FRAME).ceil() as usize);
         state.word = Some(word);
         state.ring.clear();
     }
@@ -733,6 +758,22 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_word_goes_whole_for_as_long_as_its_longest_spelling_takes_a_slow_speaker_in_every_sdk() {
+        let spec = |word: &str, variants: &[&str]| WakeWordSpec {
+            word: word.into(),
+            variants: variants.iter().map(|&v| v.into()).collect(),
+            sensitivity: 0.5,
+            model: None,
+        };
+        let spans: Vec<(u128, u128)> =
+            [spec("Richie", &[]), spec("Hey Jarvis", &[]), spec("Richie", &["Ritchie", "Hey Richie"])]
+                .iter()
+                .map(|spec| (word_span(spec, KEYWORDS_DELAY).as_millis(), word_span(spec, TRAINED_DELAY).as_millis()))
+                .collect();
+        assert_eq!(spans, [(1280, 1130), (1670, 1520), (1670, 1520)]);
+    }
+
     /// A link that keeps what the gate sent and showed; `linked` says whether it takes messages.
     #[derive(Default)]
     struct Link {
@@ -792,12 +833,12 @@ mod tests {
         }
     }
 
-    /// Hears its word in a frame of 99, 40 ms (two frames) after it ended.
+    /// Hears its word in a frame of 99, which may have begun 80 ms (four frames) before.
     struct Word;
 
     impl WakeWord for Word {
-        fn delay(&self) -> Duration {
-            Duration::from_millis(40)
+        fn span(&self) -> Duration {
+            Duration::from_millis(80)
         }
         fn hear(&mut self, pcm: &[i16], _sample_rate: u32) -> Option<Detection> {
             (pcm[0] == 99).then(|| Detection { word: "hey jarvis".into(), score: 0.8 })
@@ -871,7 +912,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn asleep_only_silence_goes_out_and_the_word_sends_what_was_heard_since_it_ended() {
+    async fn asleep_only_silence_goes_out_and_the_word_goes_whole_first() {
         let mut setup = setup(true, false);
         let mut reader = setup.gate.reader();
         setup.say(&[5, 6, 7]).await;
@@ -882,7 +923,7 @@ mod tests {
             [serde_json::json!(["observation.wake", {"by": "word", "word": "hey jarvis", "score": 0.8}])]
         );
         setup.say(&[10, 11]).await;
-        assert_eq!(read(&mut reader, 4).await, [8, 99, 10, 11], "W3: from the word's delay, at once");
+        assert_eq!(read(&mut reader, 6).await, [6, 7, 8, 99, 10, 11], "W3: the word whole, at once");
         setup.say(&[99, 12]).await;
         assert_eq!(setup.link.sent().len(), 1, "W4: the word said again while awake changes nothing");
         setup.gate.handle(WakeIntent::Sleep);

@@ -63,6 +63,7 @@ fn the_binary_passes_the_servers_conformance_suite_as_a_speaker() {
         "PASS  ignores intent.listen when it has not just played the core's voice (W5)",
         "PASS  confirms intent.listen right after the core's voice and sends its microphone audio (A1, W5)",
         "PASS  sends only silence again once told to sleep (W4)",
+        "PASS  acknowledges intent.attention within 1 s",
         "PASS  offers no audio when audio is not allowed (A1)",
         "PASS  opens no media connection unless asked (M1)",
         "PASS  sends its microphone in a call (M1)",

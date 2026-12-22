@@ -1,5 +1,5 @@
-//! What occupies the device ([`Use`]): the voice awake, a call, a live view, a picture being taken,
-//! a tool running. Each is held while it lasts; the body hears the whole set every time it changes
+//! What occupies the device ([`Use`]): the voice awake, the conversation, a call, a live view, a
+//! picture being taken, a tool running. Each is held while it lasts; the body hears the whole set every time it changes
 //! ([`Body::engaged`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -52,36 +52,49 @@ impl Engagement {
 
     /// `of` until the returned guard is dropped.
     pub(crate) fn hold(self: &Arc<Self>, of: Use) -> Engaged {
-        self.change(of, |count| *count += 1);
+        self.apply(self.state(), |held| *held.entry(of).or_default() += 1);
         Engaged { engagement: self.clone(), of }
     }
 
     /// The voice awake or asleep, as the microphone's `turn` (counted by the gate, each change one
     /// more) left it: a turn older than one applied already is dropped, so the set follows the
-    /// microphone whatever order two threads tell it in.
+    /// microphone whatever order two threads tell it in. The conversation ends with the voice, and
+    /// with a sleep skipped that way.
     pub(crate) fn voice(&self, awake: bool, turn: u64) {
         let mut state = self.state();
         if turn <= state.voice_turn {
             return;
         }
+        let slept = !awake || turn > state.voice_turn + 1;
         state.voice_turn = turn;
-        self.apply(state, Use::Voice, |count| *count = usize::from(awake));
+        self.apply(state, |held| {
+            if slept {
+                held.remove(&Use::Conversation);
+            }
+            if awake {
+                held.insert(Use::Voice, 1);
+            } else {
+                held.remove(&Use::Voice);
+            }
+        });
     }
 
-    fn change(&self, of: Use, how: impl FnOnce(&mut usize)) {
-        self.apply(self.state(), of, how);
+    /// `intent.attention`: the conversation, held once while the voice is; asleep, nothing changes.
+    pub(crate) fn converse(&self) {
+        self.apply(self.state(), |held| {
+            if held.contains_key(&Use::Voice) {
+                held.insert(Use::Conversation, 1);
+            }
+        });
     }
 
-    /// Change `of`, then tell the body each new set in order, with no lock held: the body may ask
-    /// what occupies the device, or occupy it, from [`Body::engaged`].
-    fn apply<'a>(&'a self, mut state: MutexGuard<'a, State>, of: Use, how: impl FnOnce(&mut usize)) {
-        let before = state.held.contains_key(&of);
-        let count = state.held.entry(of).or_default();
-        how(count);
-        if *count == 0 {
-            state.held.remove(&of);
-        }
-        if state.held.contains_key(&of) == before {
+    /// Change what is held, then tell the body each new set in order, with no lock held: the body
+    /// may ask what occupies the device, or occupy it, from [`Body::engaged`].
+    fn apply<'a>(&'a self, mut state: MutexGuard<'a, State>, how: impl FnOnce(&mut BTreeMap<Use, usize>)) {
+        let before: BTreeSet<Use> = state.held.keys().copied().collect();
+        how(&mut state.held);
+        state.held.retain(|_, count| *count > 0);
+        if state.held.keys().eq(before.iter()) {
             return;
         }
         self.rest.send_replace(state.held.is_empty());
@@ -114,7 +127,12 @@ pub(crate) struct Engaged {
 
 impl Drop for Engaged {
     fn drop(&mut self) {
-        self.engagement.change(self.of, |count| *count = count.saturating_sub(1));
+        let of = self.of;
+        self.engagement.apply(self.engagement.state(), |held| {
+            if let Some(count) = held.get_mut(&of) {
+                *count -= 1;
+            }
+        });
     }
 }
 
@@ -159,6 +177,10 @@ pub(crate) mod tests {
         engagement.voice(false, 2); // fell asleep, told first
         engagement.voice(true, 1); // woke before, told late
         assert!(engagement.uses().is_empty());
+        engagement.voice(true, 3);
+        engagement.converse();
+        engagement.voice(true, 5); // woke again before the sleep of turn 4 was told
+        assert_eq!(engagement.uses(), BTreeSet::from([Use::Voice]), "a new wake, without the conversation");
     }
 
     /// Asks what occupies the device, and occupies it, while it is told.

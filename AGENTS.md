@@ -44,8 +44,8 @@ src/
 │                 the WebSocket link (hello/welcome, acks, close codes, silence), Observer, Backoff
 ├── dispatch.rs   Dispatcher: one link message → Body or TextDisplay call + ack (transport-agnostic)
 ├── body.rs       Body: what a driver implements to carry out intents (no-op defaults), Use
-├── engaged.rs    Engagement: what occupies the device (voice, call, live, snapshot, tool), told to
-│                 Body::engaged as one set each time it changes
+├── engaged.rs    Engagement: what occupies the device (voice, conversation, call, live, snapshot,
+│                 tool), told to Body::engaged as one set each time it changes
 ├── tools.rs      Tool, Risk, ToolSpec, Tools: the device's tools (device.tools), each call answered once
 ├── volume.rs     Volume: the speaker's level, a gain on all it plays, kept with the token; the built-in
 │                 tool `volume` (feature `voice`)
@@ -126,7 +126,7 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
 12. **Capabilities follow what is given.** `text.display` from a `TextDisplay`, `text.input` from
    `text_input()`, `audio.capture` from a source, `audio.playback` from a sink, `audio.speech_activity`
    from a `vad`, `device.tools` from a `Tool` or a sink (the manifest lists them, `volume` built in), `device.update` from
-   an `Updater`, `video.capture` from a `Camera`, `media.indicator` from a `MediaIndicator`. A manifest declaring one of them without it is refused (`Error::NotProvided`).
+   an `Updater`, `video.capture` from a `Camera`, `media.indicator` from a `MediaIndicator`. A manifest declaring one of them without it is refused (`Error::NotProvided`). Wake word engines without a `vad` are refused (`Error::NoVoiceActivity`): the speech after the word catches up by skipping silence. The word goes whole for `word_span` (the engine's delay plus 130 ms a letter of the longest spelling, the same in every SDK).
 13. **The core never chooses what is installed.** An `Updater` asks the software's own source; the
    satellite installs only the newer version it found and reported, never one the core names, never
    an older one. A new version not welcomed within the grace period (60 s) reinstalls the one that ran
@@ -162,7 +162,9 @@ tests/            schemas, fake-core client tests (support/: the fake core, HTTP
    changes (`Body::engaged`), whatever the driver does. Each use is held while it lasts and released
    when it ends or its task is aborted (the link closed). The body is told in order with no lock
    held (it may read or change the set from `Body::engaged`); the voice follows the gate's last
-   turn, whatever order two threads report it in.
+   turn, whatever order two threads report it in. `Use::Conversation` begins on `intent.attention`
+   only while the voice is held and ends with it, in the same set (a wake after a sleep told late
+   starts without it).
 17. **Tools answer once** (`tools.rs`): every `intent.tool.call` gets one
    `observation.tool.result`, `output` cut to 8,000 characters or `error` cut to 500 (tools not
    allowed, an unknown tool, arguments the tool's own JSON Schema refuses, the handler's error or

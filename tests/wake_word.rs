@@ -13,8 +13,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use nestor_satellite::wire::WakeSetting;
 use nestor_satellite::{
-    Detection, Device, IDENTIFY, Language, Manifest, Satellite, SatelliteBuilder, TokenStore, WakeEngines, WakeWord,
-    WakeWordEngine, WakeWordError, WakeWordSpec,
+    Detection, Device, IDENTIFY, Language, Manifest, Satellite, SatelliteBuilder, TokenStore, VoiceActivity,
+    WakeEngines, WakeWord, WakeWordEngine, WakeWordError, WakeWordSpec,
 };
 use serde_json::{Value, json};
 use support::{FakeCore, tokens, wait_for};
@@ -77,6 +77,16 @@ fn builder(url: &str, tokens: &TokenStore) -> SatelliteBuilder {
         .language(Language::En)
         .backoff(Duration::from_millis(20), Duration::from_millis(40))
         .test_audio()
+        .vad(Speaking)
+}
+
+/// Hears speech in every frame.
+struct Speaking;
+
+impl VoiceActivity for Speaking {
+    fn speech(&mut self, _pcm: &[i16], _sample_rate: u32) -> bool {
+        true
+    }
 }
 
 fn paired(url: &str) -> (tempfile::TempDir, TokenStore) {
