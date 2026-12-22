@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.13.0](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.12.0...v0.13.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* the conversation is a use held with the voice, intent.attention, the word goes whole ([#110](https://github.com/nestor-home/nestor-satellite-rust/issues/110))
+
+### Features
+
+* the conversation is a use held with the voice, intent.attention, the word goes whole ([#110](https://github.com/nestor-home/nestor-satellite-rust/issues/110)) ([de1975b](https://github.com/nestor-home/nestor-satellite-rust/commit/de1975b04ef73d4f628310b2b83e8f9f1711e140))
+
 ## [0.12.0](https://github.com/nestor-home/nestor-satellite-rust/compare/v0.11.3...v0.12.0) (2026-12-20)
 
 
