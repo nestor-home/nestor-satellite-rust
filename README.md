@@ -81,8 +81,8 @@ async fn main() -> nestor_satellite::Result<()> {
 
 The microphone goes to Nestor only while the device is awake; asleep, it sends silence. Something
 wakes it: the household's word, heard on the device, or a person through its program (a button, a
-touch). Nestor
-puts it back to sleep once the conversation ends or nothing more is said to it, and may keep
+touch). Woken by its word, the device sends the word whole, then the rest: Nestor takes the word
+off what it hears. Nestor puts it back to sleep once the conversation ends or nothing more is said to it, and may keep
 listening right after a question it asked aloud. A device with no trigger never sends its microphone otherwise. Woken while Nestor cannot be
 reached, a device with a speaker says so in its own recorded voice and goes back to sleep.
 

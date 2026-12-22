@@ -108,9 +108,10 @@ impl KeywordWakeWord {
 }
 
 impl WakeWord for KeywordWakeWord {
-    /// Measured on a synthetic voice (Kokoro): "hey jarvis" spotted 0.32 s after its end.
-    fn delay(&self) -> Duration {
-        Duration::from_millis(400)
+    /// Measured on a synthetic voice (Kokoro): "hey jarvis" spotted 0.32 s after its end, about 1.2 s
+    /// after its start: a longer word or phrase of the household still fits.
+    fn span(&self) -> Duration {
+        Duration::from_millis(1500)
     }
 
     fn hear(&mut self, pcm: &[i16], sample_rate: u32) -> Option<Detection> {

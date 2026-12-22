@@ -8,7 +8,9 @@
 //! - W2. It wakes on its word (`by: word`) or on [`Observer::wake`](crate::Observer::wake) (a
 //!   button, a touch, its program); with neither, never.
 //! - W3. On waking it sends `observation.wake` and its microphone at once, never waiting for the core:
-//!   first what it heard since the end of the word (the detection's delay); with a
+//!   woken by its word, first the word whole (what it heard for the engine's [`WakeWord::span`]:
+//!   where a word ends cannot be told from when it is detected, so the word is sent and the core
+//!   takes it off the start of what it hears); with a
 //!   [`VoiceActivity`], its silent frames are skipped until the stream is back to real time (down to
 //!   the voice activity's own delay), without one that delay stays.
 //! - W4. Awake until `intent.sleep`, [`Observer::cancel`](crate::Observer::cancel)
@@ -76,8 +78,8 @@ pub struct Detection {
 
 /// Listens for a word in the microphone's frames, on the device.
 pub trait WakeWord: Send + 'static {
-    /// How long after the end of its word it may detect it: that much audio is sent first (W3).
-    fn delay(&self) -> Duration {
+    /// How far before its detection its word may begin: that much audio is sent first (W3).
+    fn span(&self) -> Duration {
         Duration::ZERO
     }
 
@@ -229,7 +231,7 @@ struct State {
     fresh: bool,
     /// The word's detector to listen with from the next frame (`Some(None)`: none any more).
     word: Option<Option<Box<dyn WakeWord>>>,
-    /// What the word's delay keeps, in frames.
+    /// What the word's span keeps, in frames.
     lookback: usize,
     /// How many times it fell asleep or woke: the body hears the last turn, whatever order two
     /// threads tell it in.
@@ -449,7 +451,7 @@ impl Gate {
     /// does not carry over to it.
     pub(crate) fn listen_for(&self, word: Option<Box<dyn WakeWord>>) {
         let mut state = self.state();
-        state.lookback = word.as_ref().map_or(0, |word| word.delay().div_duration_f64(FRAME).ceil() as usize);
+        state.lookback = word.as_ref().map_or(0, |word| word.span().div_duration_f64(FRAME).ceil() as usize);
         state.word = Some(word);
         state.ring.clear();
     }
@@ -792,12 +794,12 @@ mod tests {
         }
     }
 
-    /// Hears its word in a frame of 99, 40 ms (two frames) after it ended.
+    /// Hears its word in a frame of 99, which may have begun 80 ms (four frames) before.
     struct Word;
 
     impl WakeWord for Word {
-        fn delay(&self) -> Duration {
-            Duration::from_millis(40)
+        fn span(&self) -> Duration {
+            Duration::from_millis(80)
         }
         fn hear(&mut self, pcm: &[i16], _sample_rate: u32) -> Option<Detection> {
             (pcm[0] == 99).then(|| Detection { word: "hey jarvis".into(), score: 0.8 })
@@ -871,7 +873,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn asleep_only_silence_goes_out_and_the_word_sends_what_was_heard_since_it_ended() {
+    async fn asleep_only_silence_goes_out_and_the_word_goes_whole_first() {
         let mut setup = setup(true, false);
         let mut reader = setup.gate.reader();
         setup.say(&[5, 6, 7]).await;
@@ -882,7 +884,7 @@ mod tests {
             [serde_json::json!(["observation.wake", {"by": "word", "word": "hey jarvis", "score": 0.8}])]
         );
         setup.say(&[10, 11]).await;
-        assert_eq!(read(&mut reader, 4).await, [8, 99, 10, 11], "W3: from the word's delay, at once");
+        assert_eq!(read(&mut reader, 6).await, [6, 7, 8, 99, 10, 11], "W3: the word whole, at once");
         setup.say(&[99, 12]).await;
         assert_eq!(setup.link.sent().len(), 1, "W4: the word said again while awake changes nothing");
         setup.gate.handle(WakeIntent::Sleep);
