@@ -152,7 +152,7 @@ dependencies = [
  "nom",
  "num-traits",
  "rusticata-macros",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "time",
 ]
 
@@ -1082,7 +1082,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198"
 dependencies = [
  "memchr",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -1638,7 +1638,7 @@ dependencies = [
  "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "walkdir",
  "windows-link 0.2.1",
 ]
@@ -2003,7 +2003,7 @@ dependencies = [
  "sherpa-onnx",
  "tar",
  "tempfile",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "tokio",
  "tokio-tungstenite 0.30.0",
  "tracing",
@@ -2724,7 +2724,7 @@ dependencies = [
  "ring",
  "sha1 0.11.0",
  "subtle",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "zeroize",
 ]
 
@@ -2818,7 +2818,7 @@ dependencies = [
  "rand 0.10.3",
  "rtc-rtp",
  "rtc-shared",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2857,7 +2857,7 @@ dependencies = [
  "rtc-shared",
  "rustc-hash",
  "slab",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -2883,7 +2883,7 @@ dependencies = [
  "rand 0.10.3",
  "serde",
  "substring",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "url",
  "winapi",
 ]
@@ -3456,11 +3456,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.24"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
+checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
 dependencies = [
- "thiserror-impl 2.0.24",
+ "thiserror-impl 2.0.27",
 ]
 
 [[package]]
@@ -3476,13 +3476,14 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.24"
+version = "2.0.27"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
+checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -3764,7 +3765,7 @@ dependencies = [
  "log",
  "rand 0.9.5",
  "sha1 0.10.7",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -3782,7 +3783,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "sha1 0.11.0",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
 ]
 
 [[package]]
@@ -4378,7 +4379,7 @@ dependencies = [
  "oid-registry",
  "ring",
  "rusticata-macros",
- "thiserror 2.0.24",
+ "thiserror 2.0.27",
  "time",
 ]
 
